@@ -128,3 +128,41 @@ def test_drop_on_continuous_page_child_is_routed(drop_window, make_pdf, qapp):
     _drop(win, [path], target=target)
     qapp.processEvents()
     assert len(win.tabs) == 1
+
+
+@pytest.mark.parametrize(
+    "surface",
+    ["central", "scroll", "empty", "tabbar", "pagelabel"],
+)
+def test_drop_is_forwarded_directly_from_each_surface(
+    drop_window, make_pdf, qapp, surface
+):
+    win = drop_window
+    path = make_pdf(pages=1, label=f"surface-{surface}")
+    targets = {
+        "central": win.centralWidget(),
+        "scroll": win.scroll_area,
+        "empty": win.empty_state_widget,
+        "tabbar": win.tab_bar,
+        "pagelabel": win.page_label,
+    }
+    target = targets[surface]
+    mime = _mime([path])
+    enter = QDragEnterEvent(
+        QPoint(5, 5),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    target.dragEnterEvent(enter)
+    drop = QDropEvent(
+        QPointF(5, 5),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    target.dropEvent(drop)
+    qapp.processEvents()
+    assert any(tab.path == str(path) for tab in win.tabs.values())

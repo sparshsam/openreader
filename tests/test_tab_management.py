@@ -158,3 +158,12 @@ def test_ctrl_w_path_closes_current_tab(tab_window, qapp):
     win._close_current_tab()
     qapp.processEvents()
     assert current_id not in win.tabs
+
+
+def test_restore_state_tolerates_a_closed_document(tab_window, qapp):
+    win, _paths = tab_window
+    tab_id = win.current_tab_id
+    win.document.close()
+    win._restore_state(tab_id)
+    assert win.document is None
+    assert win.page_count_label.text() == "/ 0"

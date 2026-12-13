@@ -68,3 +68,28 @@ def test_file_operations_use_static_native_methods():
         "QFileDialog.getExistingDirectory",
     ):
         assert method in text
+
+
+def test_open_pdf_activates_window_before_showing_picker(
+    qapp, make_pdf, monkeypatch
+):
+    win, original_question, original_restore = _make_window(qapp, make_pdf)
+    try:
+        calls = []
+        win.raise_ = lambda: calls.append("raise")
+        win.activateWindow = lambda: calls.append("activate")
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            staticmethod(lambda *a, **k: ("", "")),
+        )
+        win.open_pdf()
+        assert calls == ["raise", "activate"]
+    finally:
+        win.close()
+        qapp.processEvents()
+        from PySide6.QtWidgets import QMessageBox as _Box
+        from main import PdfReaderWindow as _Window
+
+        _Box.question = original_question
+        _Window._restore_session = original_restore

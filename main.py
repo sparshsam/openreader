@@ -994,6 +994,72 @@ class PdfSafetyError(Exception):
     pass
 
 
+class _DropWidget(QWidget):
+    """Widget that forwards external file drags to the main window."""
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
+
+
+class _DropScrollArea(QScrollArea):
+    """Scroll area that forwards external file drags to the main window."""
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
+
+
+class _DropTabBar(QTabBar):
+    """Tab bar that forwards external file drags while keeping tab reordering."""
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        super().dropEvent(event)
+
+
 class PdfPageLabel(QLabel):
     # start_page, start_global, current_global, phase ("start"/"update"/"finish")
     selection_drag = Signal(int, QPoint, QPoint, str)
@@ -1008,6 +1074,7 @@ class PdfPageLabel(QLabel):
         self.annotation_mode = None  # None or "sticky_note"
         self.page_index = -1
         self.zoom = 1.0
+        self._drop_window = None
         self.setMouseTracking(True)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._context_menu)
@@ -1090,6 +1157,27 @@ class PdfPageLabel(QLabel):
         self.context_menu_requested.emit(
             self.page_index, self.mapToGlobal(pos)
         )
+
+    def _forward_window(self):
+        return self._drop_window or self.window()
+
+    def dragEnterEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -2563,7 +2651,8 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        central = QWidget(self)
+        central = _DropWidget(self)
+        central.setAcceptDrops(True)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -2575,7 +2664,7 @@ class PdfReaderWindow(QMainWindow):
         tab_strip_layout.setContentsMargins(0, 0, 0, 0)
         tab_strip_layout.setSpacing(0)
 
-        self.tab_bar = QTabBar()
+        self.tab_bar = _DropTabBar()
         self.tab_bar.setTabsClosable(False)
         self.tab_bar.setMovable(True)
         self.tab_bar.setExpanding(False)
@@ -2606,7 +2695,7 @@ class PdfReaderWindow(QMainWindow):
 
 
         # Page content — quiet empty state
-        self.empty_state_widget = QWidget()
+        self.empty_state_widget = _DropWidget()
         self.empty_state_widget.setAcceptDrops(True)
         empty_layout = QVBoxLayout(self.empty_state_widget)
         empty_layout.setAlignment(Qt.AlignCenter)
@@ -2649,6 +2738,7 @@ class PdfReaderWindow(QMainWindow):
         empty_layout.addLayout(open_btn_layout)
 
         self.page_label = PdfPageLabel()
+        self.page_label._drop_window = self
         self.page_label.setObjectName("PdfPage")
         self.page_label.setAcceptDrops(True)
         self.page_label.setAlignment(Qt.AlignCenter)
@@ -2657,7 +2747,7 @@ class PdfReaderWindow(QMainWindow):
         self.page_label.context_menu_requested.connect(self._on_page_context_menu)
         self.page_label.sticky_note_requested.connect(self._place_sticky_note)
 
-        self.scroll_area = QScrollArea()
+        self.scroll_area = _DropScrollArea()
         self.scroll_area.setWidget(self.empty_state_widget)
         self.scroll_area.setAlignment(Qt.AlignCenter)
         self.scroll_area.setWidgetResizable(True)
@@ -4166,6 +4256,10 @@ class PdfReaderWindow(QMainWindow):
         self.current_tab_id = tab_id
 
         # The page controls belong to the document, so refresh them on switch.
+        # A tab whose document was closed (for example by an interrupted close
+        # flow) must not raise "document closed" and break Open/tab switching.
+        if self.document is not None and getattr(self.document, "is_closed", False):
+            self.document = None
         page_count = self.document.page_count if self.document is not None else 0
         self.page_spin.setMaximum(max(1, page_count))
         self.page_count_label.setText(f"/ {page_count}")
@@ -4426,6 +4520,11 @@ class PdfReaderWindow(QMainWindow):
 
         # No path — show a single file picker dialog (no cascading fallbacks)
         start_dir = self.settings.value("lastFolder", str(Path.home()))
+        # Bring the app forward so a native picker cannot open behind another
+        # window (or behind an always-on-top utility).
+        self.raise_()
+        self.activateWindow()
+        QApplication.processEvents()
         self._open_in_progress = True
         try:
             file_name, _selected_filter = QFileDialog.getOpenFileName(
@@ -4753,7 +4852,7 @@ class PdfReaderWindow(QMainWindow):
         target_page = max(0, min(self.current_page, page_count - 1))
         self._teardown_continuous_layout()
 
-        container = QWidget()
+        container = _DropWidget()
         container.setObjectName("ContinuousDocument")
         container.setAcceptDrops(True)
         layout = QVBoxLayout(container)
@@ -4774,6 +4873,7 @@ class PdfReaderWindow(QMainWindow):
             label = PdfPageLabel()
             label.setObjectName("ContinuousPage")
             label.setAcceptDrops(True)
+            label._drop_window = self
             label.setAlignment(Qt.AlignCenter)
             label.page_index = page_index
             label.zoom = zoom
