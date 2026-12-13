@@ -1944,6 +1944,7 @@ class _FormController(QObject):
     def _clear_overlays(self, label):
         for widget in list(self._widgets.keys()):
             if widget.parent() is label:
+                self._radio_buttons.pop(widget, None)
                 self._widget_meta.pop(widget, None)
                 line_edit = getattr(widget, "lineEdit", lambda: None)()
                 if line_edit is not None:
@@ -1954,8 +1955,9 @@ class _FormController(QObject):
         self._field_widgets = {}
         for widget, field in self._widgets.items():
             self._field_widgets.setdefault(field.name, []).append(widget)
+        # Never keep wrappers for widgets that were detached/deleted.
         self._radio_buttons = {
-            rb: pair for rb, pair in self._radio_buttons.items() if rb.parent() is not label
+            rb: pair for rb, pair in self._radio_buttons.items() if rb in self._widgets
         }
         for name, group in list(self._radio_groups.items()):
             if group.parent() is label:
@@ -1984,8 +1986,12 @@ class _FormController(QObject):
             return widget.isChecked()
         if ftype == _ff.FieldType.RADIO:
             for rb, (fld, caption) in self._radio_buttons.items():
-                if fld.name == field.name and rb.isChecked():
-                    return caption
+                try:
+                    if fld.name == field.name and rb.isChecked():
+                        return caption
+                except RuntimeError:
+                    # A pending deleteLater can invalidate the wrapper.
+                    continue
             return ""
         if ftype in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX):
             return widget.currentText()
@@ -5165,10 +5171,14 @@ class PdfReaderWindow(QMainWindow):
         if self.document is None:
             return
         page = self.document.load_page(page_index)
-        self._selection_pages = {page_index: [fitz.Rect(page.rect)]}
+        words = page.get_text("words")
+        rects = [fitz.Rect(word[:4]) for word in words]
+        self._selection_pages = {page_index: rects} if rects else {}
         self._selection_cross_page = False
-        self.selected_text = page.get_text()
-        self.selected_rects = [fitz.Rect(page.rect)]
+        self.selected_text = (
+            self._text_from_words(words) if words else page.get_text()
+        )
+        self.selected_rects = rects
         self.statusBar().showMessage("Selected all text on this page.", 4000)
         self.render_page()
 

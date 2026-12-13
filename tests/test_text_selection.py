@@ -165,6 +165,10 @@ def test_select_all_and_copy(selection_window):
     win, _path = selection_window
     win._select_all_on_page(0)
     assert "Page 1" in win.selected_text
-    assert win._selection_pages.get(0)
+    rects = win._selection_pages.get(0)
+    assert rects
+    # Select All highlights text runs, not one giant page rectangle.
+    page = win.document.load_page(0)
+    assert all(rect.height < page.rect.height for rect in rects)
     win.copy_selected_text()
     assert QApplication.clipboard().text() == win.selected_text

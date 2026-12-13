@@ -135,3 +135,18 @@ def test_focused_editor_covers_native_value_with_opaque_paper(form_window, qapp)
     style = widget.styleSheet()
     assert "background: #" in style
     assert "transparent" not in style.split("background:")[1].split(";")[0]
+
+
+def test_detached_radio_does_not_leave_a_stale_wrapper(form_window, qapp):
+    win, _path = form_window
+    controller = win._form_for_current()
+    field = _field(controller, "gender")
+    label = (
+        win._continuous_pages[0]
+        if win._continuous_mode
+        else win.page_label
+    )
+    controller._clear_overlays(label)
+    qapp.processEvents()
+    # Must not raise RuntimeError or query a deleted QRadioButton.
+    assert controller.current_value(field) == field.value
