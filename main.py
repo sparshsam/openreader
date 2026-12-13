@@ -145,6 +145,7 @@ class TabData:
     current_render_zoom: float = 1.0
     selected_text: str = ""
     selected_rects: list = field(default_factory=list)
+    selection_pages: dict = field(default_factory=dict)
     ocr_text_pages: OrderedDict = field(default_factory=OrderedDict)
     ocr_warning_shown: bool = False
     encrypted: bool = False
@@ -994,7 +995,10 @@ class PdfSafetyError(Exception):
 
 
 class PdfPageLabel(QLabel):
-    selection_finished = Signal(QRect)
+    # start_page, start_global, current_global, phase ("start"/"update"/"finish")
+    selection_drag = Signal(int, QPoint, QPoint, str)
+    word_selected = Signal(int, QPoint)
+    context_menu_requested = Signal(int, QPoint)
     sticky_note_requested = Signal(QPoint)
 
     def __init__(self, text="", parent=None):
@@ -1002,7 +1006,11 @@ class PdfPageLabel(QLabel):
         self.drag_start = None
         self.drag_current = None
         self.annotation_mode = None  # None or "sticky_note"
+        self.page_index = -1
+        self.zoom = 1.0
         self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._context_menu)
 
     def clear_drag_selection(self):
         self.drag_start = None
@@ -1031,6 +1039,12 @@ class PdfPageLabel(QLabel):
             self.drag_start = event.position().toPoint()
             self.drag_current = self.drag_start
             self.update()
+            self.selection_drag.emit(
+                self.page_index,
+                self.mapToGlobal(self.drag_start),
+                self.mapToGlobal(self.drag_start),
+                "start",
+            )
             event.accept()
             return
         super().mousePressEvent(event)
@@ -1039,6 +1053,12 @@ class PdfPageLabel(QLabel):
         if self.drag_start is not None:
             self.drag_current = event.position().toPoint()
             self.update()
+            self.selection_drag.emit(
+                self.page_index,
+                self.mapToGlobal(self.drag_start),
+                self.mapToGlobal(self.drag_current),
+                "update",
+            )
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -1046,12 +1066,30 @@ class PdfPageLabel(QLabel):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.drag_start is not None:
             self.drag_current = event.position().toPoint()
-            rect = QRect(self.drag_start, self.drag_current).normalized()
+            start_global = self.mapToGlobal(self.drag_start)
+            end_global = self.mapToGlobal(self.drag_current)
             self.clear_drag_selection()
-            self.selection_finished.emit(rect)
+            self.selection_drag.emit(
+                self.page_index, start_global, end_global, "finish"
+            )
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self.pixmap() is not None:
+            self.clear_drag_selection()
+            self.word_selected.emit(
+                self.page_index, event.position().toPoint()
+            )
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _context_menu(self, pos):
+        self.context_menu_requested.emit(
+            self.page_index, self.mapToGlobal(pos)
+        )
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -2325,6 +2363,9 @@ class PdfReaderWindow(QMainWindow):
         self.current_render_zoom = 1.0
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages: dict[int, list[fitz.Rect]] = {}
+        self._selection_drag_start_page: int | None = None
+        self._selection_cross_page = False
         self.ocr_text_pages = OrderedDict()
         self.ocr_warning_shown = False
 
@@ -2493,7 +2534,9 @@ class PdfReaderWindow(QMainWindow):
         self.page_label = PdfPageLabel()
         self.page_label.setObjectName("PdfPage")
         self.page_label.setAlignment(Qt.AlignCenter)
-        self.page_label.selection_finished.connect(self.select_text_in_rect)
+        self.page_label.selection_drag.connect(self._on_page_selection_drag)
+        self.page_label.word_selected.connect(self._on_word_selected)
+        self.page_label.context_menu_requested.connect(self._on_page_context_menu)
         self.page_label.sticky_note_requested.connect(self._place_sticky_note)
 
         self.scroll_area = QScrollArea()
@@ -3962,6 +4005,7 @@ class PdfReaderWindow(QMainWindow):
             tab.current_render_zoom = self.current_render_zoom
             tab.selected_text = self.selected_text
             tab.selected_rects = self.selected_rects
+            tab.selection_pages = dict(self._selection_pages)
             tab.ocr_text_pages = self.ocr_text_pages
             tab.ocr_warning_shown = self.ocr_warning_shown
 
@@ -3979,6 +4023,8 @@ class PdfReaderWindow(QMainWindow):
         self.current_render_zoom = tab.current_render_zoom
         self.selected_text = tab.selected_text
         self.selected_rects = tab.selected_rects
+        self._selection_pages = dict(tab.selection_pages)
+        self._selection_cross_page = len(self._selection_pages) > 1
         self.ocr_text_pages = tab.ocr_text_pages
         self.ocr_warning_shown = tab.ocr_warning_shown
         self.current_tab_id = tab_id
@@ -4135,6 +4181,8 @@ class PdfReaderWindow(QMainWindow):
             self.current_result_index = -1
             self.selected_text = ""
             self.selected_rects = []
+            self._selection_pages = {}
+            self._selection_cross_page = False
             self.ocr_text_pages = OrderedDict()
             self.ocr_warning_shown = False
             self.setWindowTitle(self.APP_NAME)
@@ -4200,6 +4248,8 @@ class PdfReaderWindow(QMainWindow):
         self.current_result_index = -1
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages = {}
+        self._selection_cross_page = False
         self.ocr_text_pages = OrderedDict()
         self.ocr_warning_shown = False
         self.setWindowTitle(self.APP_NAME)
@@ -4541,6 +4591,8 @@ class PdfReaderWindow(QMainWindow):
             self.scroll_area.setWidget(self.page_label)
             self.scroll_area.setWidgetResizable(False)
 
+        self.page_label.page_index = self.current_page
+        self.page_label.zoom = zoom
         self.page_label.setPixmap(qp)
         # Drop overlay widgets left over from continuous mode, then attach
         # this page's native form controls.
@@ -4632,9 +4684,14 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(page_index)
             width = max(1, int(round(page.rect.width * zoom)))
             height = max(1, int(round(page.rect.height * zoom)))
-            label = QLabel()
+            label = PdfPageLabel()
             label.setObjectName("ContinuousPage")
             label.setAlignment(Qt.AlignCenter)
+            label.page_index = page_index
+            label.zoom = zoom
+            label.selection_drag.connect(self._on_page_selection_drag)
+            label.word_selected.connect(self._on_word_selected)
+            label.context_menu_requested.connect(self._on_page_context_menu)
             # +2 accounts for the 1 px border drawn by the stylesheet.
             label.setFixedSize(width + 2, height + 2)
             layout.addWidget(label, 0, Qt.AlignHCenter)
@@ -4914,34 +4971,209 @@ class PdfReaderWindow(QMainWindow):
             painter.drawRect(x, y, width, height)
         painter.end()
 
-    def select_text_in_rect(self, widget_rect):
-        if self.document is None or widget_rect.width() < 3 or widget_rect.height() < 3:
-            self.clear_text_selection()
-            return
+    def _label_for_page(self, page_index: int):
+        if self._continuous_mode:
+            if 0 <= page_index < len(self._continuous_pages):
+                return self._continuous_pages[page_index]
+            return None
+        if page_index == self.current_page:
+            return self.page_label
+        return None
 
-        page = self.document.load_page(self.current_page)
-        selection = self._widget_rect_to_page_rect(widget_rect, page)
-        words = self._words_in_rect(page, selection)
-        used_ocr = False
-        if not words:
-            words = self._ocr_words_in_rect(page, selection)
-            used_ocr = bool(words)
-        self.selected_text = self._text_from_words(words)
-        self.selected_rects = [fitz.Rect(word[:4]) for word in words]
-        if self.selected_text:
-            mode = "OCR text" if used_ocr else "text"
-            self.statusBar().showMessage(f"Selected {mode}. Press Ctrl+C or click Copy.", 5000)
-        else:
-            self.statusBar().showMessage("No selectable text found in that area", 4000)
+    def _zoom_for_page(self, page_index: int) -> float:
+        if self._continuous_mode:
+            return max(
+                self.MIN_ZOOM,
+                self._continuous_layout_zoom or self.current_render_zoom,
+            )
+        return max(self.MIN_ZOOM, self.current_render_zoom)
+
+    def _page_index_at_global(self, global_pos):
+        if not self._continuous_mode:
+            return self.current_page if self.page_label.rect().contains(
+                self.page_label.mapFromGlobal(global_pos)
+            ) else None
+        for index, label in enumerate(self._continuous_pages):
+            if label.rect().contains(label.mapFromGlobal(global_pos)):
+                return index
+        return None
+
+    def _widget_rect_to_page_rect(self, widget_rect, page, zoom=None, border=0):
+        zoom = max(self.MIN_ZOOM, zoom or self.current_render_zoom)
+        left = max(0, widget_rect.left() - border)
+        top = max(0, widget_rect.top() - border)
+        right = max(left, widget_rect.right() - border)
+        bottom = max(top, widget_rect.bottom() - border)
+        return fitz.Rect(
+            page.rect.x0 + left / zoom,
+            page.rect.y0 + top / zoom,
+            page.rect.x0 + right / zoom,
+            page.rect.y0 + bottom / zoom,
+        ).normalize()
+
+    def _on_page_selection_drag(self, start_page, start_global, current_global, phase):
+        if self.document is None:
+            return
+        if start_page < 0:
+            start_page = self.current_page
+        if phase == "start":
+            self._selection_drag_start_page = start_page
+            self.selected_text = ""
+            self.selected_rects = []
+            self._selection_pages = {}
+            self._selection_cross_page = False
+            return
+        if self._selection_drag_start_page is None:
+            return
+        if phase == "update":
+            return
+        end_page = self._page_index_at_global(current_global)
+        if end_page is None:
+            end_page = start_page
+        self._apply_selection_range(
+            self._selection_drag_start_page, start_global, end_page, current_global
+        )
+        self._selection_drag_start_page = None
         self.render_page()
 
-    def _widget_rect_to_page_rect(self, widget_rect, page):
-        zoom = max(self.MIN_ZOOM, self.current_render_zoom)
-        x0 = page.rect.x0 + widget_rect.left() / zoom
-        y0 = page.rect.y0 + widget_rect.top() / zoom
-        x1 = page.rect.x0 + widget_rect.right() / zoom
-        y1 = page.rect.y0 + widget_rect.bottom() / zoom
-        return fitz.Rect(x0, y0, x1, y1).normalize()
+    def _apply_selection_range(self, start_page, start_global, end_page, end_global):
+        if self.document is None:
+            return
+        if start_page > end_page:
+            start_page, end_page = end_page, start_page
+            start_global, end_global = end_global, start_global
+        selection_pages: dict[int, list[fitz.Rect]] = {}
+        texts: list[str] = []
+        for page_index in range(start_page, end_page + 1):
+            label = self._label_for_page(page_index)
+            if label is None:
+                continue
+            if start_page == end_page:
+                rect = QRect(
+                    label.mapFromGlobal(start_global),
+                    label.mapFromGlobal(end_global),
+                ).normalized()
+            elif page_index == start_page:
+                rect = QRect(
+                    label.mapFromGlobal(start_global),
+                    QPoint(label.width() - 2, label.height() - 2),
+                ).normalized()
+            elif page_index == end_page:
+                rect = QRect(
+                    QPoint(1, 1), label.mapFromGlobal(end_global)
+                ).normalized()
+            else:
+                rect = QRect(1, 1, label.width() - 2, label.height() - 2)
+            if rect.width() < 2 or rect.height() < 2:
+                continue
+            page = self.document.load_page(page_index)
+            border = 1 if self._continuous_mode else 0
+            pdf_rect = self._widget_rect_to_page_rect(
+                rect, page, self._zoom_for_page(page_index), border
+            )
+            words = self._words_in_rect(page, pdf_rect)
+            if not words:
+                words = self._ocr_words_in_rect(page, pdf_rect)
+            if not words:
+                continue
+            selection_pages[page_index] = [
+                fitz.Rect(word[:4]) for word in words
+            ]
+            texts.append(self._text_from_words(words))
+
+        self._selection_pages = selection_pages
+        self.selected_text = "\n".join(text for text in texts if text)
+        self._selection_cross_page = len(selection_pages) > 1
+        if len(selection_pages) == 1:
+            self.selected_rects = next(iter(selection_pages.values()))
+        else:
+            self.selected_rects = []
+        if self.selected_text:
+            if self._selection_cross_page:
+                self.statusBar().showMessage(
+                    f"Selected text across {len(selection_pages)} pages. "
+                    "Press Ctrl+C or right-click Copy.",
+                    5000,
+                )
+            else:
+                self.statusBar().showMessage(
+                    "Selected text. Press Ctrl+C or right-click Copy.", 5000
+                )
+        else:
+            self.statusBar().showMessage(
+                "No selectable text found in that area", 4000
+            )
+
+    def _on_word_selected(self, page_index, point):
+        if self.document is None:
+            return
+        if page_index < 0:
+            page_index = self.current_page
+        label = self._label_for_page(page_index)
+        if label is None:
+            return
+        page = self.document.load_page(page_index)
+        zoom = self._zoom_for_page(page_index)
+        border = 1 if self._continuous_mode else 0
+        pdf_point = fitz.Point(
+            page.rect.x0 + max(0, point.x() - border) / zoom,
+            page.rect.y0 + max(0, point.y() - border) / zoom,
+        )
+        word = next(
+            (
+                w for w in page.get_text("words")
+                if fitz.Rect(w[:4]).contains(pdf_point)
+            ),
+            None,
+        )
+        if word is None:
+            self.statusBar().showMessage("No word found at that position", 3000)
+            return
+        rect = fitz.Rect(word[:4])
+        self._selection_pages = {page_index: [rect]}
+        self._selection_cross_page = False
+        self.selected_text = str(word[4])
+        self.selected_rects = [rect]
+        self.statusBar().showMessage(
+            "Selected word. Press Ctrl+C or right-click Copy.", 4000
+        )
+        self.render_page()
+
+    def _on_page_context_menu(self, page_index, global_pos):
+        menu = QMenu(self)
+        copy_action = menu.addAction("Copy")
+        copy_action.setEnabled(bool(self.selected_text))
+        copy_action.triggered.connect(self.copy_selected_text)
+        menu.addSeparator()
+        select_all = menu.addAction("Select All")
+        select_all.triggered.connect(
+            lambda: self._select_all_on_page(
+                page_index if page_index >= 0 else self.current_page
+            )
+        )
+        menu.exec(global_pos)
+
+    def _select_all_on_page(self, page_index):
+        if self.document is None:
+            return
+        page = self.document.load_page(page_index)
+        self._selection_pages = {page_index: [fitz.Rect(page.rect)]}
+        self._selection_cross_page = False
+        self.selected_text = page.get_text()
+        self.selected_rects = [fitz.Rect(page.rect)]
+        self.statusBar().showMessage("Selected all text on this page.", 4000)
+        self.render_page()
+
+    def select_text_in_rect(self, widget_rect, page_index=None):
+        """Backward-compatible single-page selection entry point."""
+        page_index = self.current_page if page_index is None else page_index
+        label = self._label_for_page(page_index)
+        if label is None:
+            return
+        start = label.mapToGlobal(widget_rect.topLeft())
+        end = label.mapToGlobal(widget_rect.bottomRight())
+        self._apply_selection_range(page_index, start, page_index, end)
+        self.render_page()
 
     def _words_in_rect(self, page, selection):
         words = page.get_text("words")
@@ -5022,6 +5254,9 @@ class PdfReaderWindow(QMainWindow):
     def clear_text_selection(self, render=True):
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages = {}
+        self._selection_drag_start_page = None
+        self._selection_cross_page = False
         self.page_label.clear_drag_selection()
         if render and self.document is not None:
             self.render_page()
