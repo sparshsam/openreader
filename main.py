@@ -3543,6 +3543,13 @@ class PdfReaderWindow(QMainWindow):
             self._app_shortcuts.append(shortcut)
 
     def eventFilter(self, obj, event):
+        if event.type() in (QEvent.DragEnter, QEvent.DragMove):
+            if self._handle_drag_event(obj, event):
+                return True
+        elif event.type() == QEvent.Drop:
+            if self._handle_drop_event(obj, event):
+                return True
+
         # Editing tools capture a click on a rendered page to place an object.
         if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             if self._edit_tool in ("text", "sign", "image"):
@@ -4263,73 +4270,6 @@ class PdfReaderWindow(QMainWindow):
     # PDF File Operations
     # ------------------------------------------------------------------
 
-    def _pick_file_qt_dialog(self, start_dir: str) -> str | None:
-        """Tier 1: Non-native Qt file dialog."""
-        self.statusBar().showMessage("Opening file picker...", 2000)
-        QApplication.processEvents()
-        try:
-            dlg = QFileDialog(self, "Open PDF", start_dir)
-            dlg.setFileMode(QFileDialog.ExistingFile)
-            dlg.setNameFilter("PDF Files (*.pdf)")
-            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
-                selected = dlg.selectedFiles()
-                if selected:
-                    return selected[0]
-            self._log_update("qt_dialog: no file selected (cancelled or empty)")
-        except Exception as exc:
-            self._log_update(f"qt_dialog: exception={exc}")
-        return None
-
-    def _pick_file_tkinter(self) -> str | None:
-        """Tier 2: Tkinter native file dialog (Windows-safe fallback)."""
-        self.statusBar().showMessage("Qt file picker unavailable; trying Windows fallback...", 3000)
-        QApplication.processEvents()
-        self._log_update("tkinter_fallback: attempting")
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            result = filedialog.askopenfilename(
-                title="Open PDF",
-                filetypes=[("PDF Files", "*.pdf")],
-            )
-            root.destroy()
-            if result:
-                self._log_update(f"tkinter_fallback: selected={result}")
-                return result
-            self._log_update("tkinter_fallback: cancelled")
-        except ImportError:
-            self._log_update("tkinter_fallback: tkinter not available")
-        except Exception as exc:
-            self._log_update(f"tkinter_fallback: exception={exc}")
-        return None
-
-    def _pick_file_manual_input(self) -> str | None:
-        """Tier 3: Manual path input dialog."""
-        self.statusBar().showMessage("File dialogs unavailable; enter path manually...", 3000)
-        QApplication.processEvents()
-        self._log_update("manual_input: attempting")
-        try:
-            path, ok = QInputDialog.getText(
-                self, "Open PDF", "Enter PDF file path:",
-            )
-            if ok and path:
-                path = path.strip().strip("\"'")
-                p = Path(path).expanduser()
-                if p.suffix.lower() == ".pdf" and p.exists():
-                    self._log_update(f"manual_input: path={p}")
-                    return str(p)
-                self._log_update(f"manual_input: invalid path={path}")
-                self.statusBar().showMessage(f"Invalid PDF path: {path}", 5000)
-            else:
-                self._log_update("manual_input: cancelled")
-        except Exception as exc:
-            self._log_update(f"manual_input: exception={exc}")
-        return None
-
     def open_pdf(self, file_name: str | None = None):
         """Primary open entry point — all open paths converge here.
 
@@ -4359,7 +4299,12 @@ class PdfReaderWindow(QMainWindow):
         start_dir = self.settings.value("lastFolder", str(Path.home()))
         self._open_in_progress = True
         try:
-            file_name = self._pick_file_qt_dialog(start_dir)
+            file_name, _selected_filter = QFileDialog.getOpenFileName(
+                self,
+                "Open PDF",
+                start_dir,
+                "PDF Files (*.pdf)",
+            )
         finally:
             self._open_in_progress = False
         if not file_name:
@@ -6588,22 +6533,66 @@ class PdfReaderWindow(QMainWindow):
     # Drag and drop support
     # ------------------------------------------------------------------
 
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+    def _is_drop_target(self, obj) -> bool:
+        """Only the main window and its descendants accept external drops."""
+        if obj is self:
+            return True
+        return isinstance(obj, QWidget) and self.isAncestorOf(obj)
+
+    @staticmethod
+    def _pdf_paths_from_mime(mime) -> list[str]:
+        if mime is None or not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            path = url.toLocalFile()
+            if path and path.lower().endswith(".pdf"):
+                paths.append(path)
+        return paths
+
+    def _handle_drag_event(self, obj, event) -> bool:
+        if not self._is_drop_target(obj):
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            # Accept the drag so the drop is delivered; the drop handler
+            # filters PDFs and gives feedback for unsupported files.
             event.acceptProposedAction()
+            return True
+        return False
+
+    def _handle_drop_event(self, obj, event) -> bool:
+        if not self._is_drop_target(obj):
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        paths = self._pdf_paths_from_mime(event.mimeData())
+        if paths:
+            event.acceptProposedAction()
+            for path in paths:
+                self.open_pdf(path)
+            return True
+        if event.mimeData() is not None and event.mimeData().hasUrls():
+            self.statusBar().showMessage(
+                "Only PDF files can be opened by drag and drop.", 4000
+            )
+            event.acceptProposedAction()
+            return True
+        return False
+
+    def dragEnterEvent(self, event):
+        if not self._handle_drag_event(self, event):
+            super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if not self._handle_drag_event(self, event):
+            super().dragMoveEvent(event)
 
     def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            if path.lower().endswith(".pdf"):
-                self.open_pdf(path)
-                event.acceptProposedAction()
-                return
-        event.ignore()
+        if not self._handle_drop_event(self, event):
+            event.ignore()
 
     # ------------------------------------------------------------------
     # IPC — Single-instance tab routing
