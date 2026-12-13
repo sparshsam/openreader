@@ -113,6 +113,7 @@ except ImportError:
 
 # Windows default-app detection (stdlib only; no-op on non-Windows).
 from pdfreader_lib import win_default_apps
+from pdfreader_lib import dev_isolation
 
 # Install-source detection for channel-aware updates (stdlib only).
 from pdfreader_lib import install_source
@@ -2149,7 +2150,7 @@ class PdfReaderWindow(QMainWindow):
         # Enable drag-and-drop
         self.setAcceptDrops(True)
 
-        self.settings = QSettings("Sparsh Sam", "OpenReader")
+        self.settings = dev_isolation.settings()
 
         # ---- Render debounce timer ----
         self._render_timer = QTimer(self)
@@ -2214,7 +2215,10 @@ class PdfReaderWindow(QMainWindow):
         self._update_nam.finished.connect(self._on_update_check_reply)
 
         self._log_update(f"app_launch: version={__version__}")
-        self._auto_update_check = self.settings.value(SETTINGS_AUTO_UPDATE_KEY, True, bool)
+        self._auto_update_check = bool(
+            dev_isolation.allow_update_checks()
+            and self.settings.value(SETTINGS_AUTO_UPDATE_KEY, True, bool)
+        )
         self._install_source = install_source.detect_install_source()
 
         self._build_ui()
@@ -4855,6 +4859,12 @@ class PdfReaderWindow(QMainWindow):
             self.render_page()
 
     def _toggle_auto_update_check(self, checked):
+        if not dev_isolation.allow_update_checks():
+            self._auto_update_check = False
+            self.statusBar().showMessage(
+                "Update checks are disabled in the development build.", 4000
+            )
+            return
         self._auto_update_check = checked
         self.settings.setValue(SETTINGS_AUTO_UPDATE_KEY, checked)
 
@@ -6130,6 +6140,8 @@ class PdfReaderWindow(QMainWindow):
 
     def check_for_updates_silent(self):
         """Silent update check — no user-visible feedback unless update is found."""
+        if not dev_isolation.allow_update_checks():
+            return
         if self._is_store():
             # Updates are managed by the Microsoft Store; don't hit GitHub.
             return
@@ -6553,6 +6565,8 @@ class PdfReaderWindow(QMainWindow):
 
     def _maybe_prompt_default_app(self):
         """First-launch prompt to set OpenReader as the default PDF reader."""
+        if not dev_isolation.allow_default_reader_prompt():
+            return
         if not win_default_apps.is_windows():
             return
         if self.settings.value(SETTINGS_DEFAULT_DONT_ASK_KEY, False, bool):
@@ -6733,6 +6747,16 @@ class _SettingsDialog(QDialog):
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     def _refresh(self):
+        if dev_isolation.is_dev():
+            self.default_label.setText(
+                "<b>Development build</b><br>"
+                "Default-reader prompts and file-association changes are "
+                "disabled so the installed application is never touched."
+            )
+            self.set_default_button.setText("Disabled in DEV")
+            self.set_default_button.setEnabled(False)
+            self.recovery_label.hide()
+            return
         if not win_default_apps.is_windows():
             self.default_label.setText(
                 "<b>Default PDF handling</b> is only configurable on Windows."
@@ -6781,6 +6805,13 @@ class _SettingsDialog(QDialog):
             self.recovery_label.show()
 
     def _open_default_apps(self):
+        if not dev_isolation.allow_file_associations():
+            QMessageBox.information(
+                self,
+                "Development Build",
+                "File-association changes are disabled in the development build.",
+            )
+            return
         if not win_default_apps.open_default_apps_settings():
             QMessageBox.warning(
                 self,
@@ -7248,6 +7279,25 @@ def _try_send_to_existing_instance(file_paths: list[str]) -> bool:
 
 
 def main():
+    try:
+        dev_isolation.enforce()
+    except dev_isolation.DevIsolationError as exc:
+        message = f"OpenReader isolation error: {exc}"
+        try:
+            root = os.environ.get(dev_isolation.DEV_ENV)
+            if root:
+                log_path = Path(root) / "logs" / "isolation-error.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(message + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        print(message, file=sys.stderr)
+        raise SystemExit(2)
+
+    global IPC_SERVER_NAME
+    IPC_SERVER_NAME = dev_isolation.ipc_name()
+    PdfReaderWindow.APP_NAME = dev_isolation.app_name()
+
     app = QApplication(sys.argv)
     app.setApplicationName(PdfReaderWindow.APP_NAME)
     app.setOrganizationName("Sparsh Sam")
