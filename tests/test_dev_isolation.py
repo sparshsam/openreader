@@ -73,3 +73,10 @@ def test_invalid_dev_root_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENREADER_DEV_ROOT", str(tmp_path / "missing"))
     with pytest.raises(dev_isolation.DevIsolationError):
         dev_isolation.enforce(source_dir=tmp_path)
+
+
+def test_dev_log_dir_stays_inside_the_root(tmp_path, monkeypatch):
+    root = _make_root(tmp_path)
+    monkeypatch.setenv("OPENREADER_DEV_ROOT", str(root))
+    dev_isolation.enforce(source_dir=root / "source")
+    assert dev_isolation.log_dir().is_relative_to(root.resolve())

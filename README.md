@@ -73,6 +73,28 @@
 | <img src="assets/icons/feature-tools.svg" width="28" height="28" alt=""> **PDF tools** — Merge, split, extract page ranges, compress. | <img src="assets/icons/feature-ocr.svg" width="28" height="28" alt=""> **OCR fallback** — Automatic OCR on scanned/image-based pages when Tesseract is available. |
 | <img src="assets/icons/feature-platform.svg" width="28" height="28" alt=""> **Session restore** — Remembers open documents and page positions across restarts. | <img src="assets/icons/feature-ai.svg" width="28" height="28" alt=""> **AI agent integration** — Built-in MCP server with 19 tools for automated PDF workflows, including AcroForm filling. |
 
+### Fill, Edit & Sign (v1.3.0)
+
+- **Fill** native AcroForm fields — text, multiline, checkbox, radio, combo and
+  listbox, with required, read-only, max-length, password and comb rules.
+- **Add Text** as native, selectable `FreeText` annotations with font, size,
+  color, bold/italic/underline, alignment and 90° rotation.
+- **Sign** by drawing, typing, importing a transparent PNG/JPEG/WebP/GIF, or
+  reusing a saved local signature. Visual electronic signatures only, not
+  certificate-based digital signatures.
+- **Insert images** with proportional resize, rotation and duplication.
+- **Save / Save As / Export Flattened PDF.** Flattening bakes annotations and
+  widgets into a copy, strips OpenReader metadata, masks password-field values
+  and verifies no plaintext survives. The original document is untouched.
+- **Reading stays native:** continuous scrolling, text selection and copying,
+  tabs, search, annotations and existing shortcuts continue to work.
+
+**Known limitations:** arbitrary pre-existing embedded PDF text cannot be
+edited; text rotation is limited to 90° increments; text uses the Base-14
+Helvetica/Times/Courier families; encrypted documents and rotated pages are
+read-only for editing; flattening is a presentation feature, not a security
+boundary.
+
 ---
 
 ## Designed for
@@ -116,7 +138,7 @@ The focus is on reading and working with documents, not fighting the interface. 
 
 | Release | Date | Milestone |
 |---------|------|-----------|
-| **v1.3.0** | Nov 2026 | Fill, Edit & Sign — AcroForm filling, freeform text objects, visual signatures, image placement, atomic save and flattened export |
+| **v1.3.0** | Dec 2026 | Fill, Edit & Sign — AcroForm filling, native-first form overlays, freeform text, visual signatures, images, text selection, adaptive tabs, atomic save and safe flattened export |
 | **v1.2.8** | Nov 2026 | Continuous scrolling rebuilt on a virtualized full-document layout; unified Fluent toolbar and light/dark redesign |
 | **v1.2.7** | Aug 2026 | Store-aware updates — install-source detection, channel-aware update dialog |
 | **v1.2.6** | Aug 2026 | Default reader experience — Windows default-app detection and settings |

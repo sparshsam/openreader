@@ -14,6 +14,7 @@ the source tree has no ``DEV_BUILD`` marker.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,21 @@ def settings():
             QSettings.Format.IniFormat, QSettings.Scope.UserScope, ORG, APP
         )
     return QSettings(ORG, APP)
+
+
+def log_dir() -> Path:
+    """Directory for updater/diagnostic logs.
+
+    DEV logs stay inside the isolated development root; production keeps the
+    existing per-user temporary directory.
+    """
+    root = dev_root()
+    if is_dev() and root is not None:
+        path = root / "logs" / "updates"
+    else:
+        path = Path(tempfile.gettempdir()) / "PDFReader-Updates"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _patch_search_index(home: Path) -> Path:
@@ -213,6 +229,7 @@ def verify() -> dict[str, Any]:
         "settings_file": str(settings().fileName()),
         "app_data": app_data,
         "search_index": str(library),
+        "log_dir": str(log_dir()),
         "app_name": app_name(),
         "ipc": ipc_name(),
         "allow_default_reader_prompt": allow_default_reader_prompt(),

@@ -167,3 +167,28 @@ def test_restore_state_tolerates_a_closed_document(tab_window, qapp):
     win._restore_state(tab_id)
     assert win.document is None
     assert win.page_count_label.text() == "/ 0"
+
+
+def test_remaining_tabs_never_reference_closed_documents(tab_window, qapp):
+    win, _paths = tab_window
+    win._close_tab(win.current_tab_id)
+    qapp.processEvents()
+    for tab in win.tabs.values():
+        assert tab.document is None or not tab.document.is_closed
+    assert win.document is None or not win.document.is_closed
+    for index in range(win.tab_bar.count()):
+        win.tab_bar.setCurrentIndex(index)
+        qapp.processEvents()
+        assert win.document is None or not win.document.is_closed
+
+
+def test_open_after_closing_every_tab(tab_window, qapp):
+    win, paths = tab_window
+    for tab_id in list(win.tabs.keys()):
+        win._close_tab(tab_id)
+        qapp.processEvents()
+    assert win.tabs == {}
+    win.open_pdf(str(paths[3]))
+    qapp.processEvents()
+    assert len(win.tabs) == 1
+    assert win.document is not None and not win.document.is_closed

@@ -116,13 +116,37 @@ Rules:
   message.
 - Status messages are short, specific and disappear when the action is done.
 
-## 8. Chrome
+## 8. Chrome and tabs
 
 - The context formatting toolbar is hidden until an edit object is selected or
   inline text editing is active.
 - Toolbar and tab controls have hover, focus, checked and disabled states.
 - The empty workspace is quiet: one title, one sentence, one primary action.
 - Form Navigator statuses use semantic tokens and text, not color alone.
+
+### Tabs
+
+Tabs are responsive and calm; they never turn into unreadable slivers.
+
+- Width adapts to the window, tab count and filename length. When all full names
+  fit, each tab gets its full text width; a short filename is never stretched
+  across the bar.
+- The active tab keeps its full filename wherever physically possible. Inactive
+  tabs shrink progressively toward a readable minimum (88 px in the desktop app).
+- Filenames that exceed the available width are elided, with the full filename
+  and path available in the tooltip.
+- When even the minimum widths cannot fit, the bar overflows into scroll buttons
+  instead of compressing tabs into unusable sizes.
+- Recompute on window resize, tab open/close, filename changes and active-tab
+  changes. Width changes are immediate; no animation is used, so reduced-motion
+  preferences are respected by default.
+- Closing a tab is immediate unless an unsaved-document confirmation is needed.
+  Select the adjacent in-memory tab, never reopen a document from disk, preserve
+  other tabs' undo/authentication/unsaved state, and release the closed
+  document's resources.
+- A dirty document keeps its `●` indicator and accessible tab name. Close buttons
+  remain stable, keyboard reachable and labelled with the document name.
+- The final tab closes to the clean empty workspace.
 
 ## 9. Accessibility
 

@@ -4,33 +4,30 @@ OpenReader is Kovina's **privacy-first, local-only** desktop PDF utility (Window
 
 Keep changes boring, explicit, and release-safe. Full architecture and command reference: [CLAUDE.md](CLAUDE.md); canonical architecture: [docs/Architecture.md](docs/Architecture.md).
 
-## Current State (2026-11-08)
+## Current State (2026-12-13)
 
 | Item | Value |
 |---|---|
-| **Latest published release** | **v1.2.8** — merge `57c29ea`, tag `v1.2.8`, release `https://github.com/sparshsam/openreader/releases/tag/v1.2.8` |
-| **Current development version** | **v1.3.0 — Fill, Edit & Sign** — implemented, **NOT approved for release** |
-| **Active branch** | `feat/v1.3.0-fill-edit-sign` |
-| **Open PR** | **#107** — implementation head **`7106ae5`**; the documentation-handoff commit follows on the same branch/PR |
+| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
+| **Current development version** | **v1.3.0** — released |
+| **Active branch** | `main` |
+| **Open PR** | None; #107 merged for v1.3.0 |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **314 passed, 18 skipped**; CI green on the implementation head |
-| **Installed app** | Untouched; no Store submission |
+| **Tests** | **332 passed, 18 skipped**; release CI green |
+| **Installed app** | Untouched; Store package prepared for manual submission |
 | **Branch protection** | PR required; 0 required approvals; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
 
-## Immediate Next Task — next session only
+## Next Milestone — Milestone 4: OpenReader Web
 
-**v1.3.0 is implemented but NOT approved for release.** Begin the next session with **isolated Windows runtime testing**:
+OpenReader Web is approved as the next milestone and is **not started**. Scope and
+constraints: [docs/superpowers/specs/2026-12-13-openreader-web-milestone.md](docs/superpowers/specs/2026-12-13-openreader-web-milestone.md).
 
-1. Prepare an isolated v1.3.0 Windows dev environment (separate source copy, private venv/profile).
-2. Preserve the installed OpenReader application and all previous dev environments.
-3. Launch the real desktop GUI for Sparsh's manual testing.
-4. Prepare realistic fixtures: interactive forms (all field types), non-interactive forms, long/multi-page PDFs, signed/encrypted samples, images/signatures.
-5. Test form filling, freeform text/formatting, signature draw/type/import, images, Save, Save As, reopen, flattened export.
-6. Verify continuous-scroll editing (scroll, zoom, resize, tabs).
-7. Cross-viewer checks where possible (Acrobat/Edge/Chrome), including text selectability and preservation of links/bookmarks/metadata.
-8. Fix defects, re-run tests/CI, then request release approval.
-
-Do not merge, tag, publish, or submit to the Store until Sparsh approves the runtime results.
+Requirements include browser-based reading/editing, local-first processing, no
+mandatory accounts/subscriptions/cloud processing, shared visual/interaction
+standards, progressive desktop/web parity, resource-efficient rendering, offline
+support where feasible, preservation of the native app, and a technology
+assessment before implementation. Do not commit to a web framework or PDF engine
+yet.
 
 ## Product Boundaries & Kovina Standards
 
@@ -59,7 +56,7 @@ Do not merge, tag, publish, or submit to the Store until Sparsh approves the run
   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
   python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
   ```
-- Current suite: **314 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
+- Current suite: **332 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
 - Preserve PDF pre-validation, resource limits, dependency pins, pip-audit, Bandit, and Dependabot.
 - Do not expose raw exception internals in user-facing dialogs.
 - When pushing with `gh`/`git` in this environment, prefix with `env -u GITHUB_TOKEN` (an invalid env token shadows the working login).

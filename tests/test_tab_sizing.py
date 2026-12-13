@@ -1,0 +1,121 @@
+"""Adaptive tab sizing tests for the final v1.3.0 tab experience."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtGui import QFontMetrics
+from PySide6.QtWidgets import QMessageBox
+
+
+@pytest.fixture
+def sized_window(qapp, make_pdf):
+    from main import PdfReaderWindow
+
+    original_question = QMessageBox.question
+    original_restore = PdfReaderWindow._restore_session
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Discard)
+    PdfReaderWindow._restore_session = lambda self, force=False: None
+    PdfReaderWindow._do_restore_session = lambda self: None
+    win = PdfReaderWindow()
+    win.resize(1400, 900)
+    win.show()
+    qapp.processEvents()
+    paths = [
+        make_pdf(pages=1, label="a"),
+        make_pdf(pages=1, label="medium-document-name"),
+        make_pdf(
+            pages=1,
+            label="a-very-long-document-name-that-should-fit-or-elide-gracefully",
+        ),
+    ]
+    for path in paths:
+        win.open_pdf(str(path))
+    win._relayout_tabs()
+    qapp.processEvents()
+    yield win, paths
+    win.close()
+    qapp.processEvents()
+    QMessageBox.question = original_question
+    PdfReaderWindow._restore_session = original_restore
+
+
+def _full_width(bar, index):
+    return max(
+        bar.MIN_TAB_WIDTH,
+        QFontMetrics(bar.font()).horizontalAdvance(bar.tabText(index))
+        + bar.CLOSE_PADDING,
+    )
+
+
+def test_full_filenames_fit_when_space_is_available(sized_window, qapp):
+    win, _paths = sized_window
+    bar = win.tab_bar
+    available = bar._available_width
+    full = [_full_width(bar, i) for i in range(bar.count())]
+    assert sum(full) <= available
+
+    widths = [bar.tabRect(i).width() for i in range(bar.count())]
+    assert widths == full
+    # A short name is not stretched across the whole strip.
+    assert widths[0] < bar.width()
+
+
+def test_active_tab_keeps_priority_when_space_is_tight(sized_window, qapp):
+    win, _paths = sized_window
+    bar = win.tab_bar
+    win.resize(640, 900)
+    qapp.processEvents()
+    win._relayout_tabs()
+    qapp.processEvents()
+
+    widths = [bar.tabRect(i).width() for i in range(bar.count())]
+    assert all(width >= bar.MIN_TAB_WIDTH for width in widths)
+    active = bar.currentIndex()
+    assert widths[active] >= bar.MIN_TAB_WIDTH
+    # If the active tab's full width and the minimums fit, it keeps full width.
+    full_active = _full_width(bar, active)
+    if bar._available_width - full_active >= bar.MIN_TAB_WIDTH * (bar.count() - 1):
+        assert widths[active] == full_active
+
+
+def test_resizing_wider_restores_full_names(sized_window, qapp):
+    win, _paths = sized_window
+    bar = win.tab_bar
+    win.resize(560, 900)
+    qapp.processEvents()
+    win._relayout_tabs()
+    qapp.processEvents()
+    narrow = [bar.tabRect(i).width() for i in range(bar.count())]
+
+    win.resize(1500, 900)
+    qapp.processEvents()
+    win._relayout_tabs()
+    qapp.processEvents()
+    wide = [bar.tabRect(i).width() for i in range(bar.count())]
+
+    assert wide == [_full_width(bar, i) for i in range(bar.count())]
+    assert all(w >= n for w, n in zip(wide, narrow))
+
+
+def test_tooltips_keep_the_full_path(sized_window):
+    win, paths = sized_window
+    tips = [
+        win.tab_bar.tabToolTip(i) for i in range(win.tab_bar.count())
+    ]
+    for path in paths:
+        assert any(str(path) in tip for tip in tips)
+
+
+def test_closing_a_tab_reflows_and_keeps_adjacent_state(sized_window, qapp):
+    win, _paths = sized_window
+    before = win.tab_bar.count()
+    active = win.current_tab_id
+    win._close_tab(active)
+    qapp.processEvents()
+    win._relayout_tabs()
+    qapp.processEvents()
+    assert win.tab_bar.count() == before - 1
+    assert win.current_tab_id is not None
+    assert win.document is not None and not win.document.is_closed
+    for tab in win.tabs.values():
+        assert tab.document is None or not tab.document.is_closed

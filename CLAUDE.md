@@ -6,34 +6,32 @@ Privacy-first, **local-only** desktop PDF utility for Windows (macOS experimenta
 
 **Stack:** Python 3.11–3.14 · PySide6 6.11.1 (Qt 6) · PyMuPDF 1.28.2 · Pillow · PyInstaller (Windows/macOS packaging) · Inno Setup (legacy installer) · MSIX (Windows/Store).
 
-## Current Repository State (2026-11-08)
+## Current Repository State (2026-12-13)
 
 | Item | Value |
 |---|---|
-| **Latest published release** | **v1.2.8** — merge commit `57c29ea`, annotated tag `v1.2.8`, release `https://github.com/sparshsam/openreader/releases/tag/v1.2.8` |
-| **Current development version** | **v1.3.0 — Fill, Edit & Sign** — implemented, **NOT approved for release** |
-| **Active branch** | `feat/v1.3.0-fill-edit-sign` |
-| **Open PR** | **#107** — https://github.com/sparshsam/openreader/pull/107 — implementation head **`7106ae5`**; the documentation-handoff commit follows on this branch and is the current PR head |
+| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
+| **Current development version** | **v1.3.0** — released; no active feature branch |
+| **Active branch** | `main` |
+| **Open PR** | None; PR #107 was merged for v1.3.0 |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **314 passed, 18 skipped** (local Python 3.14 and CI Python 3.11) |
-| **CI** | All checks green on the implementation head: Validate, Security, python-security, Windows build (MSIX), macOS Apple Silicon + Intel, CodeQL/Analyze, Cloudflare Pages |
+| **Tests** | **332 passed, 18 skipped** (local Python 3.14 and CI Python 3.11) |
+| **CI** | Release PR checks: Validate, Security, python-security, Windows build (MSIX), macOS Apple Silicon + Intel, CodeQL/Analyze, Cloudflare Pages |
 | **Branch protection** | PR required; **0 required approvals**; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
-| **Installed app** | Untouched; no Microsoft Store submission |
+| **Installed app** | Untouched; Store package prepared for manual submission |
 
-### Immediate Next Task — next session only
+### Next Milestone — Milestone 4: OpenReader Web
 
-**v1.3.0 is implemented but NOT approved for release.** The next session must begin with **isolated Windows runtime testing** (do not start it in the documentation session):
+OpenReader Web is the next approved development milestone. It must be a
+lightweight, browser-accessible OpenReader workspace with local-first processing,
+no mandatory accounts or cloud processing, shared visual/interaction standards,
+progressive feature parity, offline support where feasible, and no regression of
+the native desktop application. Do not begin implementation until the
+technology assessment is complete and approved.
 
-1. Prepare an isolated v1.3.0 Windows development environment (separate source copy + private venv/profile; do not reuse the installed app's data).
-2. Preserve the existing installed OpenReader application and all previous development environments.
-3. Launch the actual desktop GUI for Sparsh's manual testing.
-4. Prepare realistic PDF fixtures: interactive AcroForm forms (all field types), non-interactive printed forms, long documents, multi-page documents, signed/encrypted samples, images and signatures.
-5. Test interactive and non-interactive form filling, freeform text and formatting, signature draw/type/import/place, image insertion, Save, Save As, reopen, and flattened export.
-6. Verify editing in **continuous-scroll mode** (scroll, zoom, window resize, tab switches).
-7. Perform cross-viewer compatibility checks where possible (Acrobat, Edge, Chrome) and confirm text selectability, links/bookmarks/metadata preservation.
-8. Fix any defects found, re-run tests/CI, and only then request release approval.
+Scope: [docs/superpowers/specs/2026-12-13-openreader-web-milestone.md](docs/superpowers/specs/2026-12-13-openreader-web-milestone.md).
 
-Do **not** merge, tag, publish, or submit to the Store until Sparsh explicitly approves the runtime test results.
+No web framework or PDF processing engine has been selected.
 
 ## Repository Structure
 
@@ -122,7 +120,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
 python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
 ```
 
-- Current: **314 passed, 18 skipped** (pre-existing skips).
+- Current: **332 passed, 18 skipped** (pre-existing skips).
 - New v1.3.0 suites: `test_edit_objects.py` (16), `test_edit_gui.py` (16), `test_signature_store.py` (5), plus the ported form/MCP suites (`test_form_fields.py`, `test_form_gui.py`, `test_mcp_server.py`).
 - Packaging: `tests/test_packaging.py` — 7/7 (version alignment, frozen identity, `.pdf` association, MinVersion).
 - CI required checks: **`Validate`** (compile + pytest), **`Security`** (pip-audit + Bandit), **`build`** (Windows PyInstaller + MSIX). Also run: macOS builds, python-security, CodeQL/Analyze, Cloudflare Pages.

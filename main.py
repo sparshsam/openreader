@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fitz
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QStandardPaths, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -1039,7 +1039,29 @@ class _DropScrollArea(QScrollArea):
 
 
 class _DropTabBar(QTabBar):
-    """Tab bar that forwards external file drags while keeping tab reordering."""
+    """Adaptive tab bar: forwards file drags and sizes tabs to the window.
+
+    Width policy:
+    - When all full filenames fit, every tab gets its full text width; a short
+      filename is never stretched across the bar.
+    - When space is tight, the active tab keeps its full width first; inactive
+      tabs shrink toward a readable minimum.
+    - If even the minimums do not fit, the bar overflows into scroll buttons.
+    """
+
+    MIN_TAB_WIDTH = 88
+    CLOSE_PADDING = 32
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setElideMode(Qt.TextElideMode.ElideRight)
+        self.setUsesScrollButtons(True)
+        self.setExpanding(False)
+        self.setMovable(True)
+        self.setDrawBase(False)
+        self.setDocumentMode(True)
+        self._available_width = 0
+        self.currentChanged.connect(lambda _index: self.relayout())
 
     def dragEnterEvent(self, event):
         window = self.window()
@@ -1058,6 +1080,100 @@ class _DropTabBar(QTabBar):
         if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
             return
         super().dropEvent(event)
+
+    # -- adaptive sizing -------------------------------------------------
+
+    def set_available_width(self, width: int) -> None:
+        self._available_width = max(0, int(width))
+        self.relayout()
+
+    def tabInserted(self, index: int) -> None:
+        super().tabInserted(index)
+        self.relayout()
+
+    def tabRemoved(self, index: int) -> None:
+        super().tabRemoved(index)
+        self.relayout()
+
+    def setTabText(self, index: int, text: str) -> None:
+        super().setTabText(index, text)
+        self.relayout()
+
+    def _full_width(self, index: int) -> int:
+        text = self.tabText(index)
+        metrics = QFontMetrics(self.font())
+        return max(
+            self.MIN_TAB_WIDTH,
+            metrics.horizontalAdvance(text) + self.CLOSE_PADDING,
+        )
+
+    def _compute_widths(self) -> list[int]:
+        count = self.count()
+        if count == 0:
+            return []
+        available = self._available_width or self.width()
+        full = [self._full_width(index) for index in range(count)]
+        if available <= 0:
+            return full
+        if sum(full) <= available:
+            return full
+        if available < self.MIN_TAB_WIDTH * count:
+            # Not enough room for readable tabs; keep the minimum and let the
+            # tab bar's scroll buttons handle overflow.
+            return [self.MIN_TAB_WIDTH] * count
+
+        active = max(0, min(self.currentIndex(), count - 1))
+        active_width = full[active]
+        minimum_others = self.MIN_TAB_WIDTH * (count - 1)
+        if active_width + minimum_others > available:
+            active_width = max(
+                self.MIN_TAB_WIDTH, available - minimum_others
+            )
+
+        widths = [self.MIN_TAB_WIDTH] * count
+        widths[active] = active_width
+        inactive = [index for index in range(count) if index != active]
+        if not inactive:
+            return widths
+
+        remaining = max(0, available - sum(widths))
+        fair = remaining // len(inactive)
+        for index in inactive:
+            widths[index] = min(
+                full[index], max(self.MIN_TAB_WIDTH, fair)
+            )
+
+        leftover = max(0, available - sum(widths))
+        for index in inactive:
+            if leftover <= 0:
+                break
+            add = min(leftover, full[index] - widths[index])
+            if add > 0:
+                widths[index] += add
+                leftover -= add
+        if leftover > 0:
+            widths[active] = min(
+                full[active], widths[active] + leftover
+            )
+        return widths
+
+    def tabSizeHint(self, index: int) -> QSize:
+        widths = self._compute_widths()
+        width = (
+            widths[index]
+            if 0 <= index < len(widths)
+            else self.MIN_TAB_WIDTH
+        )
+        base = super().tabSizeHint(index)
+        return QSize(width, base.height())
+
+    def minimumTabSizeHint(self, index: int) -> QSize:
+        base = super().minimumTabSizeHint(index)
+        return QSize(self.MIN_TAB_WIDTH, base.height())
+
+    def relayout(self) -> None:
+        self.updateGeometry()
+        self.update()
 
 
 class PdfPageLabel(QLabel):
@@ -2660,6 +2776,7 @@ class PdfReaderWindow(QMainWindow):
         # Tab strip
         tab_strip = QWidget()
         tab_strip.setObjectName("TabStrip")
+        self._tab_strip = tab_strip
         tab_strip_layout = QHBoxLayout(tab_strip)
         tab_strip_layout.setContentsMargins(0, 0, 0, 0)
         tab_strip_layout.setSpacing(0)
@@ -4287,13 +4404,15 @@ class PdfReaderWindow(QMainWindow):
         ):
             self._init_edit()
         self.statusBar().clearMessage()
-        self.render_page()
+        # Switch tabs without a stale frame from the previous document.
+        self._do_render()
         self._update_controls()
         self._refresh_tab_dirty(new_tab_id)
         # Refresh form-related chrome for the newly selected tab (Phase 2).
         self._update_window_title_dirty()
         self._update_form_menu_state()
         self._navigator_rebuild_timer.start()
+        self._relayout_tabs()
 
     def _save_current_tab_controls(self):
         pass
@@ -4320,6 +4439,21 @@ class PdfReaderWindow(QMainWindow):
     def _sync_tab_strip(self):
         """Hide the tab bar while there are no documents open."""
         self.tab_bar.setVisible(self.tab_bar.count() > 0)
+        self._relayout_tabs()
+
+    def _relayout_tabs(self) -> None:
+        """Give the adaptive tab bar its available width."""
+        if not hasattr(self, "tab_bar"):
+            return
+        strip = getattr(self, "_tab_strip", None)
+        strip_width = strip.width() if strip is not None else self.width()
+        button = getattr(self, "new_tab_button", None)
+        reserve = (button.width() + 12) if button is not None else 40
+        available = max(0, strip_width - reserve)
+        self.tab_bar.setMaximumWidth(
+            available if available > 0 else 16777215
+        )
+        self.tab_bar.set_available_width(available)
 
     def _create_tab(self, tab_data: TabData) -> int:
         self._save_current_state()
@@ -4330,6 +4464,7 @@ class PdfReaderWindow(QMainWindow):
         try:
             idx = self.tab_bar.addTab(tab_data.name)
             self.tab_bar.setTabData(idx, tab_id)
+            self.tab_bar.setTabToolTip(idx, tab_data.name)
             self.tab_bar.setTabButton(idx, QTabBar.ButtonPosition.RightSide, self._create_tab_close_button(tab_id, tab_data.name))
             self.tab_bar.setCurrentIndex(idx)
         finally:
@@ -4442,11 +4577,14 @@ class PdfReaderWindow(QMainWindow):
                 self.tab_bar.blockSignals(False)
             self._restore_state(fallback_id)
             self._restore_current_tab_controls()
-            self.render_page()
+            # Paint the fallback immediately: a tab close must not leave the
+            # closed document's page visible during the debounce window.
+            self._do_render()
             self._update_controls()
             self._update_window_title_dirty()
             self._update_form_menu_state()
             self._navigator_rebuild_timer.start()
+            self._relayout_tabs()
 
     def _close_all_tabs(self):
         tab_ids = list(self.tabs.keys())
@@ -4470,6 +4608,7 @@ class PdfReaderWindow(QMainWindow):
             self.context_toolbar.hide()
         self.tab_bar.clear()
         self._sync_tab_strip()
+        self._relayout_tabs()
         self.current_tab_id = None
         self.document = None
         self.current_path = None
@@ -6607,6 +6746,7 @@ class PdfReaderWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._relayout_tabs()
         if self.fit_to_window and self.document is not None:
             self._render_timer.start()  # Debounced re-render
 
@@ -6817,6 +6957,8 @@ class PdfReaderWindow(QMainWindow):
         """
         if obj is self:
             return True
+        if getattr(obj, "_drop_window", None) is self:
+            return True
         if isinstance(obj, QWidget):
             return obj.window() is self or self.isAncestorOf(obj)
         under_cursor = QApplication.widgetAt(QCursor.pos())
@@ -6937,9 +7079,7 @@ class PdfReaderWindow(QMainWindow):
 
     @staticmethod
     def _updater_temp_dir():
-        temp_dir = Path(tempfile.gettempdir()) / "PDFReader-Updates"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        return temp_dir
+        return dev_isolation.log_dir()
 
     @classmethod
     def _updater_log_path(cls):

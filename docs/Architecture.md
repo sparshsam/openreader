@@ -76,6 +76,16 @@ formatting toolbar is hidden until an object is selected. See
 [UI-STANDARDS.md](UI-STANDARDS.md) for the platform-independent rules and the
 CSS-variable mapping for the planned OpenReader Web implementation.
 
+Tabs use an adaptive sizing model: full filenames when they fit, active-tab
+priority, a readable minimum width and scroll-button overflow. Closing a tab
+selects the adjacent in-memory document and never reopens from disk, preserving
+undo/authentication/unsaved state in the other tabs.
+
+The next approved milestone is **OpenReader Web**; scope and constraints are
+recorded in
+[2026-12-13-openreader-web-milestone.md](superpowers/specs/2026-12-13-openreader-web-milestone.md).
+No framework or PDF engine has been selected.
+
 ## Editing Pipeline (v1.3.0)
 
 ```
