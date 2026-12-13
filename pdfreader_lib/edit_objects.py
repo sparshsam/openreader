@@ -606,12 +606,110 @@ def save_document(doc: fitz.Document, target: str | Path) -> None:
     _atomic_write(doc, Path(target))
 
 
+def _strip_openreader_metadata(doc: fitz.Document) -> None:
+    """Remove OpenReaderData keys so flattened objects are not rediscovered."""
+    for xref in range(1, doc.xref_length()):
+        try:
+            kind, value = doc.xref_get_key(xref, "OpenReaderData")
+        except Exception:
+            continue
+        if kind == "null" or value == "null":
+            continue
+        try:
+            doc.xref_set_key(xref, "OpenReaderData", "null")
+        except Exception:
+            pass
+
+
+def _password_field_xrefs(doc: fitz.Document, field) -> set[int]:
+    xrefs = {int(getattr(field, "widget_xref", 0) or 0)}
+    for xref in list(xrefs):
+        try:
+            kind, value = doc.xref_get_key(xref, "Parent")
+            if kind == "xref":
+                xrefs.add(int(value.split()[0]))
+        except Exception:
+            pass
+    return {xref for xref in xrefs if xref > 0}
+
+
+def _mask_password_fields(doc: fitz.Document) -> list[str]:
+    """Mask password fields and remove their sensitive widget keys.
+
+    Called on the flattened copy only.  Returns the original plaintext values
+    so the caller can verify they do not survive anywhere in the output.
+    """
+    from . import form_fields as ff
+
+    values: list[str] = []
+    for field in ff.build_field_index(doc):
+        if not getattr(field, "password", False):
+            continue
+        original = str(field.value or "")
+        if original:
+            values.append(original)
+        try:
+            ff.set_field_value(doc, field, "****")
+        except Exception:
+            pass
+        for xref in _password_field_xrefs(doc, field):
+            for key in ("V", "DV", "AA", "OpenReaderData"):
+                try:
+                    doc.xref_set_key(xref, key, "null")
+                except Exception:
+                    pass
+    return values
+
+
+def _assert_no_plaintext(doc: fitz.Document, values: list[str]) -> None:
+    """Fail the export if a masked password value survives in the copy."""
+    if not values:
+        return
+    needles = [value.encode("utf-8") for value in values if value]
+    for page in doc:
+        text = page.get_text()
+        for value in values:
+            if value and value in text:
+                raise RuntimeError(
+                    "Flattened export would expose a password-field value."
+                )
+    for xref in range(1, doc.xref_length()):
+        try:
+            data = doc.xref_stream(xref)
+        except Exception:
+            data = b""
+        if data and any(needle in data for needle in needles):
+            raise RuntimeError(
+                "Flattened export would expose a password-field value."
+            )
+        try:
+            obj = doc.xref_object(xref, compressed=True)
+        except Exception:
+            obj = ""
+        if obj and any(value in obj for value in values):
+            raise RuntimeError(
+                "Flattened export would expose a password-field value."
+            )
+
+
 def export_flattened(doc: fitz.Document, target: str | Path) -> None:
     """Write a flattened copy with annotations/widgets baked into content.
 
-    The original document object is not modified.
+    Password-field values are masked and removed from the exported copy.
+    OpenReaderData metadata is stripped from every remaining object so the
+    flattened file is not rediscoverable as editable OpenReader objects.  The
+    original document object and source file are not modified.
     """
     target = Path(target)
+    try:
+        source = Path(doc.name).resolve() if doc.name else None
+    except (AttributeError, OSError):
+        source = None
+    if source is not None and target.resolve() == source:
+        raise ValueError(
+            "Flattened export must not overwrite the original document."
+        )
+
     fd, tmp_name = tempfile.mkstemp(
         prefix=".openreader-flat-", suffix=".pdf", dir=str(target.parent)
     )
@@ -620,10 +718,27 @@ def export_flattened(doc: fitz.Document, target: str | Path) -> None:
         doc.save(tmp_name, garbage=1, deflate=True)
         copy_doc = fitz.open(tmp_name)
         try:
+            password_values = _mask_password_fields(copy_doc)
             copy_doc.bake(annots=True, widgets=True)
+            _strip_openreader_metadata(copy_doc)
             _atomic_write(copy_doc, target)
         finally:
             copy_doc.close()
+
+        # Verify the final file, after garbage collection, that no masked
+        # password value survives in text, streams or objects.
+        try:
+            check_doc = fitz.open(target)
+            try:
+                _assert_no_plaintext(check_doc, password_values)
+            finally:
+                check_doc.close()
+        except Exception:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            raise
     finally:
         try:
             os.unlink(tmp_name)

@@ -3461,6 +3461,24 @@ class PdfReaderWindow(QMainWindow):
         form = self._form_for_current()
         if form is not None:
             self._write_dirty_form_values(form)
+        if form is not None and any(f.password for f in form.fields):
+            answer = dialogs.show_message(
+                self,
+                "warning",
+                "Password Fields",
+                "This document contains password fields.",
+                detail=(
+                    "Their values will be masked and removed from the flattened "
+                    "copy so the export cannot reveal them. The original "
+                    "document is not changed."
+                ),
+                buttons=("Mask and Export", "Cancel"),
+                default="Cancel",
+                destructive={"Mask and Export"},
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
+            if answer != "mask and export":
+                return
         default_name = f"{Path(self.current_path).stem}_flattened.pdf"
         target, _ = QFileDialog.getSaveFileName(
             self,
@@ -3478,7 +3496,16 @@ class PdfReaderWindow(QMainWindow):
                 f"Flattened copy saved as {Path(target).name}", 5000
             )
         except Exception as exc:
-            self.statusBar().showMessage(f"Export failed: {exc}", 6000)
+            self._log_update(f"flatten_export_failed: {exc}")
+            dialogs.show_message(
+                self,
+                "error",
+                "Export Failed",
+                "The flattened copy could not be created. "
+                "The original document was not changed.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
+            self.statusBar().showMessage("Export failed", 6000)
 
     def _save_tab(self, tab_id) -> bool:
         tab = self.tabs.get(tab_id)
