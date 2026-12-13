@@ -7,6 +7,13 @@
   #define AppVersion "0.0.0-dev"
 #endif
 #define MyAppVersion AppVersion
+; File-version resources require a numeric value; strip a -test/-dev suffix
+; for CI test builds while keeping the display/product version intact.
+#define MyVersionInfoVersion MyAppVersion
+#if Pos("-", MyAppVersion) > 0
+  #undef MyVersionInfoVersion
+  #define MyVersionInfoVersion Copy(MyAppVersion, 1, Pos("-", MyAppVersion) - 1)
+#endif
 #define MyAppPublisher "Sparsh Sam"
 #define MyAppURL "https://github.com/sparshsam/openreader"
 #define MyAppExeName "OpenReader.exe"
@@ -19,6 +26,12 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
+VersionInfoVersion={#MyVersionInfoVersion}
+VersionInfoProductVersion={#MyVersionInfoVersion}
+VersionInfoProductName={#MyAppName}
+VersionInfoDescription={#MyAppName} Setup
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoCopyright=Copyright (c) Sparsh Sam
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
