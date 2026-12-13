@@ -127,6 +127,13 @@ class FormField:
 
     # Formatting
     text_format: int = 0
+    # Native appearance metadata (v1.3.0 refinement).  Used only to style the
+    # focused Qt editor; inactive fields always show the PDF's own appearance.
+    text_font: str = ""
+    text_fontsize: float = 0.0
+    text_color: tuple = (0.0, 0.0, 0.0)
+    alignment: int = 0
+    has_appearance: bool = True
 
     # Current value in the normalized model:
     #   text/multiline/combo/listbox → str
@@ -164,6 +171,11 @@ class FormField:
             "required": self.required,
             "max_length": self.max_length,
             "password": self.password,
+            "text_font": self.text_font,
+            "text_fontsize": round(float(self.text_fontsize), 2),
+            "text_color": list(self.text_color),
+            "alignment": self.alignment,
+            "has_appearance": self.has_appearance,
             "choices": list(self.choices),
             "option_rects": [[round(v, 2) for v in r] for r in self.option_rects],
             "value": self.value,
@@ -231,7 +243,39 @@ def _widget_value(widget):
     return str(value)
 
 
-def _from_widget(widget, page_index: int) -> FormField:
+def _widget_text_color(widget) -> tuple:
+    value = getattr(widget, "text_color", None)
+    if isinstance(value, (list, tuple)) and len(value) >= 3:
+        try:
+            return tuple(max(0.0, min(1.0, float(v))) for v in value[:3])
+        except (TypeError, ValueError):
+            pass
+    return (0.0, 0.0, 0.0)
+
+
+def _widget_alignment(doc, widget) -> int:
+    if doc is None:
+        return 0
+    try:
+        kind, value = doc.xref_get_key(widget.xref, "Q")
+        if kind not in ("null", "xref", "dict") and value not in ("null", ""):
+            return max(0, min(2, int(value)))
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        pass
+    return 0
+
+
+def _widget_has_appearance(doc, widget) -> bool:
+    if doc is None:
+        return True
+    try:
+        kind, value = doc.xref_get_key(widget.xref, "AP")
+        return kind != "null" and value != "null"
+    except (AttributeError, RuntimeError):
+        return True
+
+
+def _from_widget(widget, page_index: int, doc=None) -> FormField:
     flags = widget.field_flags
     field_type = _normalize_type(widget)
     name = _clean_field_name(widget, page_index)
@@ -257,12 +301,17 @@ def _from_widget(widget, page_index: int) -> FormField:
         on_state=_safe_on_state(widget),
         radio_group_xref=int(getattr(widget, "rb_parent", None) or -1),
         text_format=text_format,
+        text_font=str(getattr(widget, "text_font", "") or ""),
+        text_fontsize=float(getattr(widget, "text_fontsize", 0) or 0),
+        text_color=_widget_text_color(widget),
+        alignment=_widget_alignment(doc, widget),
+        has_appearance=_widget_has_appearance(doc, widget),
         value=_widget_value(widget),
         widget_xref=widget.xref,
     )
 
 
-def _from_radio_group(kids, page_index: int) -> FormField:
+def _from_radio_group(kids, page_index: int, doc=None) -> FormField:
     """Collapse the widgets of one radio group into a single FormField."""
     first = kids[0]
     flags = first.field_flags
@@ -291,6 +340,11 @@ def _from_radio_group(kids, page_index: int) -> FormField:
         choices=choices,
         option_rects=option_rects,
         radio_group_xref=int(getattr(first, "rb_parent", None) or -1),
+        text_font=str(getattr(first, "text_font", "") or ""),
+        text_fontsize=float(getattr(first, "text_fontsize", 0) or 0),
+        text_color=_widget_text_color(first),
+        alignment=_widget_alignment(doc, first),
+        has_appearance=_widget_has_appearance(doc, first),
         value=selected,
         widget_xref=first.xref,
     )
@@ -324,9 +378,9 @@ def build_field_index(doc) -> list:
                 entry = radio_groups.setdefault(rbp, [page_index, []])
                 entry[1].append(w)
             else:
-                fields.append(_from_widget(w, page_index))
+                fields.append(_from_widget(w, page_index, doc))
     for rbp, (page_index, kids) in radio_groups.items():
-        fields.append(_from_radio_group(kids, page_index))
+        fields.append(_from_radio_group(kids, page_index, doc))
     fields.sort(key=lambda f: (f.page_index, f.rect[1], f.rect[0]))
     return fields
 

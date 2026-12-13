@@ -303,3 +303,32 @@ def test_checkbox_string_boolean_coercion(form_doc):
     assert ff.get_field_value(form_doc, field) is False
     assert ff.set_field_value(form_doc, field, "off") is True
     assert ff.get_field_value(form_doc, field) is False
+
+
+def test_native_typography_metadata(form_doc):
+    by_name = {f.name: f for f in ff.build_field_index(form_doc)}
+    field = by_name["fullname"]
+    assert field.text_font == "Helv"
+    assert field.text_fontsize >= 0
+    assert len(field.text_color) == 3
+    assert field.alignment == 0
+    assert field.has_appearance is True
+    assert field.to_dict()["text_font"] == "Helv"
+
+
+def test_alignment_and_missing_appearance_metadata(tmp_path):
+    doc = fitz.open()
+    page = doc.new_page(width=300, height=200)
+    widget = fitz.Widget()
+    widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    widget.field_name = "aligned"
+    widget.rect = fitz.Rect(20, 20, 280, 50)
+    page.add_widget(widget)
+    live = next(page.widgets())
+    doc.xref_set_key(live.xref, "Q", "2")
+    doc.xref_set_key(live.xref, "AP", "null")
+
+    field = ff.field_by_name(ff.build_field_index(doc), "aligned")
+    assert field.alignment == 2
+    assert field.has_appearance is False
+    doc.close()
