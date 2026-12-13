@@ -152,8 +152,10 @@ class TestAnnotationDeleteSafety:
         if method_end == -1:
             method_end = idx + 3000
         method_body = content[idx:method_end]
-        # The method should have QMessageBox.question BEFORE page.delete_annot
-        question_pos = method_body.find("QMessageBox.question")
+        # The method should ask for confirmation BEFORE page.delete_annot.
+        question_pos = method_body.find("dialogs.show_message")
+        if question_pos < 0:
+            question_pos = method_body.find("QMessageBox.question")
         delete_pos = method_body.find(".delete_annot(")
         assert question_pos >= 0, "delete_all_annotations must ask for confirmation"
         assert delete_pos >= 0, "delete_all_annotations must delete annotations"

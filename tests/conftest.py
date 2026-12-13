@@ -17,6 +17,13 @@ from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import main as app_main  # noqa: E402
+from pdfreader_lib import dialogs  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_blocking_dialogs(monkeypatch):
+    """Never block the offscreen suite on a real QMessageBox."""
+    monkeypatch.setattr(dialogs, "_run_message_box", lambda box: "discard")
 
 
 @pytest.fixture(scope="session")

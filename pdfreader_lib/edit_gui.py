@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import dialogs
 from . import edit_objects as eo
 from . import signature_store as ss
 
@@ -1241,7 +1242,13 @@ class SignatureDialog(QDialog):
             return
         image = QImage(path)
         if image.isNull():
-            QMessageBox.warning(self, "Signature", "That image could not be read.")
+            dialogs.show_message(
+                self,
+                "warning",
+                "Signature",
+                "That image could not be read.",
+                dark=bool(getattr(self.parent(), "_dark_mode", False)),
+            )
             return
         self._imported = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
         self.import_preview.setPixmap(QPixmap.fromImage(self._imported).scaled(
@@ -1262,8 +1269,14 @@ class SignatureDialog(QDialog):
         entry_id = item.data(Qt.ItemDataRole.UserRole)
         try:
             png = self.store.load(entry_id)
-        except Exception as exc:
-            QMessageBox.warning(self, "Signature", f"Could not load signature: {exc}")
+        except Exception:
+            dialogs.show_message(
+                self,
+                "warning",
+                "Signature",
+                "That saved signature could not be loaded.",
+                dark=bool(getattr(self.parent(), "_dark_mode", False)),
+            )
             return
         self.result_png = png
         self.result_name = item.text().split("  ·  ")[0]
@@ -1282,7 +1295,13 @@ class SignatureDialog(QDialog):
         index = self.tabs.currentIndex()
         if index == 0:
             if not self.canvas.has_content():
-                QMessageBox.information(self, "Signature", "Draw a signature first.")
+                dialogs.show_message(
+                    self,
+                    "info",
+                    "Signature",
+                    "Draw a signature first.",
+                    dark=bool(getattr(self.parent(), "_dark_mode", False)),
+                )
                 return
             png = self.canvas.to_png()
             kind = "drawn"
@@ -1290,13 +1309,25 @@ class SignatureDialog(QDialog):
         elif index == 1:
             name = self.type_name.text().strip()
             if not name:
-                QMessageBox.information(self, "Signature", "Enter a name to type.")
+                dialogs.show_message(
+                    self,
+                    "info",
+                    "Signature",
+                    "Enter a name to type.",
+                    dark=bool(getattr(self.parent(), "_dark_mode", False)),
+                )
                 return
             png = _typed_signature_png(name, self.type_font.currentText() or "Sans Serif")
             kind = "typed"
         elif index == 2:
             if self._imported is None:
-                QMessageBox.information(self, "Signature", "Choose an image first.")
+                dialogs.show_message(
+                    self,
+                    "info",
+                    "Signature",
+                    "Choose an image first.",
+                    dark=bool(getattr(self.parent(), "_dark_mode", False)),
+                )
                 return
             png = _image_to_png(self._imported)
             kind = "imported"
@@ -1306,8 +1337,14 @@ class SignatureDialog(QDialog):
         if self.save_checkbox.isChecked():
             try:
                 self.store.save(name, png, kind)
-            except Exception as exc:
-                QMessageBox.warning(self, "Signature", f"Could not save signature: {exc}")
+            except Exception:
+                dialogs.show_message(
+                    self,
+                    "warning",
+                    "Signature",
+                    "That signature could not be saved.",
+                    dark=bool(getattr(self.parent(), "_dark_mode", False)),
+                )
         self.result_png = png
         self.result_name = name
         self.result_kind = kind

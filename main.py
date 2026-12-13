@@ -1319,6 +1319,19 @@ def _draw_text_icon(p: QPainter, s: float, c: dict[str, str]):
     p.drawLine(QPointF(6.2, 14.6), QPointF(11.8, 14.6))
 
 
+def _draw_calendar_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["muted"], 1.35))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(2.6 * s, 3.0 * s, 10.8 * s, 10.2 * s), 1.6, 1.6)
+    p.drawLine(QPointF(2.6 * s, 6.2 * s), QPointF(13.4 * s, 6.2 * s))
+    p.drawLine(QPointF(5.6 * s, 2.0 * s), QPointF(5.6 * s, 4.2 * s))
+    p.drawLine(QPointF(10.4 * s, 2.0 * s), QPointF(10.4 * s, 4.2 * s))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(c["accent"]))
+    for x in (5.8, 8.7, 11.2):
+        p.drawEllipse(QPointF(x * s, 9.0 * s), 1.0, 1.0)
+
+
 def _draw_signature_icon(p: QPainter, s: float, c: dict[str, str]):
     p.setPen(_icon_pen(c["stroke"], 1.6))
     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1371,6 +1384,7 @@ _TOOLBAR_ICONS = {
     "text": _draw_text_icon,
     "signature": _draw_signature_icon,
     "image": _draw_image_icon,
+    "calendar": _draw_calendar_icon,
 }
 
 
@@ -1815,12 +1829,18 @@ class _FormController(QObject):
             )
         )
 
-    def _commit_native_value(self, field) -> None:
-        """Write the editor's value into the PDF appearance without saving."""
+    def _commit_native_value(self, field, value=None) -> None:
+        """Write the editor's value into the PDF appearance without saving.
+
+        Callers that already know the new value (checkbox/radio) pass it
+        explicitly so a pending page re-render cannot make the handler read a
+        stale widget state.
+        """
         if self._seeding or self.window.document is None:
             return
         try:
-            value = self.current_value(field)
+            if value is None:
+                value = self.current_value(field)
             if field.field_type == _ff.FieldType.CHECKBOX:
                 value = bool(value)
             else:
@@ -1848,9 +1868,24 @@ class _FormController(QObject):
     def _attach_date_button(self, label, field, zoom, page_rect):
         """Small calendar button to the right of a detected date field."""
         button = QToolButton(label)
-        button.setText("📅")
+        button.setIcon(
+            _make_toolbar_icon(
+                _TOOLBAR_ICONS["calendar"],
+                bool(getattr(self.window, "_dark_mode", False)),
+                14,
+            )
+        )
+        button.setIconSize(QSize(14, 14))
+        button.setAutoRaise(True)
+        button.setCursor(Qt.PointingHandCursor)
         button.setToolTip("Pick a date")
         button.setAccessibleName(f"Pick a date for {field.display_name()}")
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        button.setStyleSheet(
+            "QToolButton { background: transparent; border: none; "
+            "border-radius: 2px; padding: 1px; }"
+            f"QToolButton:hover {{ background: {ui_theme.semantic('accent_soft', dark)}; }}"
+        )
         button.setGeometry(
             round((field.rect[2] - page_rect.x0) * zoom),
             round((field.rect[1] - page_rect.y0) * zoom),
@@ -1865,8 +1900,15 @@ class _FormController(QObject):
     def _open_date_picker(self, field):
         dialog = QDialog(self.window)
         dialog.setWindowTitle(f"Pick a date — {field.display_name()}")
+        dialog.setMinimumWidth(320)
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        dialog.setStyleSheet(ui_theme.dialog_qss(dark))
         layout = QVBoxLayout(dialog)
         calendar = QCalendarWidget()
+        calendar.setGridVisible(False)
+        calendar.setVerticalHeaderFormat(
+            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+        )
         layout.addWidget(calendar)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -2002,17 +2044,17 @@ class _FormController(QObject):
             return
         self._mark_dirty(field)
 
-    def on_toggled(self, field, _checked):
+    def on_toggled(self, field, checked):
         if self._seeding:
             return
         self._mark_dirty(field)
-        self._commit_native_value(field)
+        self._commit_native_value(field, bool(checked))
 
-    def on_radio(self, field, _caption):
+    def on_radio(self, field, caption):
         if self._seeding:
             return
         self._mark_dirty(field)
-        self._commit_native_value(field)
+        self._commit_native_value(field, str(caption))
 
     def on_focus(self, field):
         self._current_index = self._index_of(field)
@@ -2864,6 +2906,7 @@ class PdfReaderWindow(QMainWindow):
         bar.setIconSize(QSize(16, 16))
         self.addToolBar(Qt.TopToolBarArea, bar)
         self.context_toolbar = bar
+        bar.hide()
 
         self._ctx_font = QComboBox(bar)
         self._ctx_font.setObjectName("CtxCombo")
@@ -3067,30 +3110,8 @@ class PdfReaderWindow(QMainWindow):
         if not getattr(self, "context_toolbar", None):
             return
         if obj is None:
-            if self.document is None:
-                self.context_toolbar.hide()
-                return
-            self._ctx_updating = True
-            try:
-                for action in getattr(self, "_ctx_text_actions", []):
-                    action.setVisible(False)
-                for widget in self._ctx_text_widgets:
-                    widget.setVisible(False)
-                if getattr(self, "_ctx_done_action", None) is not None:
-                    self._ctx_done_action.setVisible(False)
-                self._ctx_done.setVisible(False)
-                if getattr(self, "_ctx_hint_action", None) is not None:
-                    self._ctx_hint_action.setVisible(True)
-                self._ctx_hint.setVisible(True)
-                for control in (
-                    self._ctx_rotate,
-                    self._ctx_duplicate,
-                    self._ctx_delete,
-                ):
-                    control.setEnabled(False)
-            finally:
-                self._ctx_updating = False
-            self.context_toolbar.show()
+            # Reading is the default: no selection means no formatting chrome.
+            self.context_toolbar.hide()
             return
         controller = self._edit_for_current()
         self._ctx_updating = True
@@ -3339,19 +3360,22 @@ class PdfReaderWindow(QMainWindow):
             return True
         if self.current_tab_id in self._signed_warning_tabs:
             return True
-        box = QMessageBox(self)
-        box.setWindowTitle("Digital Signature Detected")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText(
-            "This PDF contains a digital signature.\n\n"
-            "Editing it will invalidate the existing signature. "
-            "OpenReader uses visual electronic signatures only and does not "
-            "create certificate-based digital signatures."
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Digital Signature Detected",
+            "This PDF contains a digital signature.",
+            detail=(
+                "Editing it will invalidate the existing signature. "
+                "OpenReader uses visual electronic signatures only and does "
+                "not create certificate-based digital signatures."
+            ),
+            buttons=("Continue Editing", "Cancel"),
+            default="Cancel",
+            destructive={"Continue Editing"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        continue_button = box.addButton("Continue Editing", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is continue_button:
+        if answer == "continue editing":
             self._signed_warning_tabs.add(self.current_tab_id)
             return True
         return False
@@ -3361,20 +3385,20 @@ class PdfReaderWindow(QMainWindow):
             return True
         if self.document is None or not eo.document_has_signatures(self.document):
             return True
-        box = QMessageBox(self)
-        box.setWindowTitle("Signed Document")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText(
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Signed Document",
             "Saving changes to this signed document will invalidate its "
-            "existing digital signature."
+            "existing digital signature.",
+            buttons=("Save Anyway", "Save As Copy…", "Cancel"),
+            default="Cancel",
+            destructive={"Save Anyway"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        save_button = box.addButton("Save Anyway", QMessageBox.ButtonRole.DestructiveRole)
-        copy_button = box.addButton("Save As Copy…", QMessageBox.ButtonRole.ActionRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is save_button:
+        if answer == "save anyway":
             return True
-        if box.clickedButton() is copy_button:
+        if answer == "save as copy…":
             self._save_document_as()
             return False
         return False
@@ -4456,8 +4480,20 @@ class PdfReaderWindow(QMainWindow):
                 )
 
     def _show_error(self, title, public_message, exception):
-        detail = str(exception) if isinstance(exception, PdfSafetyError) else "The file could not be processed safely."
-        QMessageBox.critical(self, title, f"{public_message}\n\n{detail}")
+        detail = (
+            str(exception)
+            if isinstance(exception, PdfSafetyError)
+            else "The file could not be processed safely."
+        )
+        self._log_update(f"error_ui: {title}: {exception}")
+        dialogs.show_message(
+            self,
+            "error",
+            title,
+            public_message,
+            detail=detail,
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
 
     def close_document(self):
         if self.document is not None:
@@ -5359,14 +5395,22 @@ class PdfReaderWindow(QMainWindow):
         page = self.document.load_page(self.current_page)
         annots = list(page.annots())
         if not annots:
-            QMessageBox.information(self, "Annotations", "No annotations on this page.")
+            dialogs.show_message(
+                self, "info", "Annotations", "No annotations on this page.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
             return
-        reply = QMessageBox.question(
-            self, "Delete Annotations",
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Delete Annotations",
             f"Delete all {len(annots)} annotation(s) on this page?",
-            QMessageBox.Yes | QMessageBox.No,
+            buttons=("Delete", "Cancel"),
+            default="Cancel",
+            destructive={"Delete"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if reply != QMessageBox.Yes:
+        if answer != "delete":
             return
         for annot in annots:
             page.delete_annot(annot)
@@ -5384,14 +5428,23 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(page_index)
             total += len(list(page.annots()))
         if total == 0:
-            QMessageBox.information(self, "Annotations", "No annotations in this document.")
+            dialogs.show_message(
+                self, "info", "Annotations",
+                "No annotations in this document.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
             return
-        reply = QMessageBox.question(
-            self, "Delete Annotations",
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Delete Annotations",
             f"Delete all {total} annotation(s) in the entire document?",
-            QMessageBox.Yes | QMessageBox.No,
+            buttons=("Delete", "Cancel"),
+            default="Cancel",
+            destructive={"Delete"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if reply != QMessageBox.Yes:
+        if answer != "delete":
             return
         # Now actually delete
         for page_index in range(self.document.page_count):
@@ -5711,10 +5764,16 @@ class PdfReaderWindow(QMainWindow):
                 if row["validation"]:
                     item.setToolTip(0, f"{row['name']}\n{row['validation']}")
                 status = row["status"]
+                dark = bool(getattr(self, "_dark_mode", False))
                 if status == "required":
-                    item.setForeground(0, QColor(245, 158, 11))
+                    color = ui_theme.semantic("warning_ink", dark)
                 elif status == "invalid":
-                    item.setForeground(0, QColor(220, 38, 38))
+                    color = ui_theme.semantic("error_ink", dark)
+                elif status == "filled":
+                    color = ui_theme.semantic("success_ink", dark)
+                else:
+                    color = ui_theme.semantic("text_muted", dark)
+                item.setForeground(0, QColor(color))
             page_item.setExpanded(True)
         self.form_tree.expandAll()
 
@@ -5769,14 +5828,17 @@ class PdfReaderWindow(QMainWindow):
         if form is None or not form.fields:
             self.statusBar().showMessage("No form fields open", 3000)
             return
-        answer = QMessageBox.question(
+        answer = dialogs.show_message(
             self,
+            "warning",
             "Clear Form",
             "Clear all fillable fields? Read-only fields are kept.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            buttons=("Clear", "Cancel"),
+            default="Cancel",
+            destructive={"Clear"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if answer == QMessageBox.Yes:
+        if answer == "clear":
             form.clear_form()
             self._update_navigator_item_for_tab(self.current_tab_id)
             self.statusBar().showMessage("Form cleared", 3000)
@@ -5802,12 +5864,17 @@ class PdfReaderWindow(QMainWindow):
                 lines.append(f"  • {tag} — {row['name']} (page {row['page'] + 1})")
             if len(problems) > 10:
                 lines.append(f"  … and {len(problems) - 10} more")
-        box = QMessageBox(self)
-        box.setWindowTitle("Review & Complete")
-        box.setText("\n".join(lines))
-        box.setStandardButtons(QMessageBox.Ok | QMessageBox.Save)
-        box.button(QMessageBox.Save).setText("Save Form")
-        if box.exec() == QMessageBox.Save:
+        answer = dialogs.show_message(
+            self,
+            "info",
+            "Review & Complete",
+            "Form completion summary",
+            detail="\n".join(lines),
+            buttons=("Save Form", "Close"),
+            default="Save Form",
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "save form":
             self._save_document()
 
     # -- close warning ------------------------------------------------------
@@ -5821,16 +5888,15 @@ class PdfReaderWindow(QMainWindow):
         if not form_dirty and not edit_dirty:
             return True
         tab = self.tabs.get(tab_id)
-        answer = QMessageBox.question(
+        answer = dialogs.question_save_discard_cancel(
             self,
             "Unsaved Changes",
             "This document has unsaved changes. Save before closing?",
-            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
-            QMessageBox.Save,
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if answer == QMessageBox.Save:
+        if answer == "save":
             return self._save_tab(tab_id)
-        if answer == QMessageBox.Discard:
+        if answer == "discard":
             path = (
                 tab.path
                 if tab is not None and tab.path
@@ -6342,7 +6408,6 @@ class PdfReaderWindow(QMainWindow):
             self.zoom_label.setEnabled(has_document)
         if getattr(self, "context_toolbar", None) is not None:
             if has_document:
-                self.context_toolbar.show()
                 controller = self._edit_for_current()
                 self._on_edit_selection_changed(
                     controller.selected_object()
@@ -6888,6 +6953,16 @@ class PdfReaderWindow(QMainWindow):
             msg.setCheckBox(cb)
             msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             msg.setDefaultButton(QMessageBox.Yes)
+            msg.setStyleSheet(
+                ui_theme.dialog_qss(bool(getattr(self, "_dark_mode", False)))
+            )
+            for button in msg.buttons():
+                button.setProperty(
+                    "role",
+                    "primary" if button.text() == "Yes" else "secondary",
+                )
+                button.style().unpolish(button)
+                button.style().polish(button)
             reply = msg.exec()
             if cb.isChecked():
                 self._session_dont_ask = True
@@ -6992,7 +7067,7 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _open_settings_dialog(self):
-        dlg = _SettingsDialog(self)
+        dlg = _SettingsDialog(self, dark=bool(getattr(self, "_dark_mode", False)))
         dlg.exec()
 
     def _maybe_prompt_default_app(self):
@@ -7009,23 +7084,24 @@ class PdfReaderWindow(QMainWindow):
         if is_default:
             return
 
-        box = QMessageBox(self)
-        box.setWindowTitle("Default PDF Reader")
-        box.setText(
-            "OpenReader isn't your default PDF reader.\n\n"
-            "Set it as the default to open PDFs from File Explorer with "
-            "OpenReader?"
+        answer = dialogs.show_message(
+            self,
+            "info",
+            "Default PDF Reader",
+            "OpenReader isn't your default PDF reader.",
+            detail=(
+                "Set it as the default to open PDFs from File Explorer with "
+                "OpenReader?"
+            ),
+            buttons=("Set as Default", "Maybe Later", "Do Not Ask Again"),
+            default="Maybe Later",
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        set_btn = box.addButton("Set as Default", QMessageBox.AcceptRole)
-        _ = box.addButton("Maybe Later", QMessageBox.RejectRole)
-        dont_ask_btn = box.addButton("Do Not Ask Again", QMessageBox.DestructiveRole)
-        box.exec()
-
-        clicked = box.clickedButton()
-        if clicked == set_btn:
+        if answer == "set as default":
             self.settings.setValue(SETTINGS_DEFAULT_PROMPT_KEY, True)
-            win_default_apps.open_default_apps_settings()
-        elif clicked == dont_ask_btn:
+            if dev_isolation.allow_file_associations():
+                win_default_apps.open_default_apps_settings()
+        elif answer == "do not ask again":
             self.settings.setValue(SETTINGS_DEFAULT_PROMPT_KEY, True)
             self.settings.setValue(SETTINGS_DEFAULT_DONT_ASK_KEY, True)
         # "Maybe Later" — no-op; re-prompts on the next launch.
@@ -7127,8 +7203,9 @@ class PdfReaderWindow(QMainWindow):
 class _SettingsDialog(QDialog):
     """Application settings — Default Apps (Updates section added in v1.2.7)."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, dark: bool = False):
         super().__init__(parent)
+        self._dark = dark
         self.setWindowTitle("Settings")
         self.resize(520, 340)
 
@@ -7158,7 +7235,9 @@ class _SettingsDialog(QDialog):
         self.recovery_label = QLabel()
         self.recovery_label.setTextFormat(Qt.RichText)
         self.recovery_label.setWordWrap(True)
-        self.recovery_label.setStyleSheet("color: #b04040;")
+        self.recovery_label.setStyleSheet(
+            f"color: {ui_theme.semantic('warning_ink', dark)};"
+        )
         files_layout.addWidget(self.recovery_label)
 
         layout.addWidget(files_group)
@@ -7245,11 +7324,13 @@ class _SettingsDialog(QDialog):
             )
             return
         if not win_default_apps.open_default_apps_settings():
-            QMessageBox.warning(
+            dialogs.show_message(
                 self,
+                "warning",
                 "Default Apps",
-                "Couldn't open the Windows Default Apps page. "
-                "Open it manually: Settings → Apps → Default apps.",
+                "Couldn't open the Windows Default Apps page.",
+                detail="Open it manually: Settings → Apps → Default apps.",
+                dark=self._dark,
             )
 
 
@@ -7472,7 +7553,15 @@ class _LibraryDialog(QDialog):
                 self.parent_window.statusBar().showMessage("No PDFs found in that folder", 5000)
         except Exception as exc:
             progress.close()
-            QMessageBox.critical(self, "Index Error", f"Could not index folder:\n\n{exc}")
+            self._log_update(f"index_error: {exc}")
+            dialogs.show_message(
+                self,
+                "error",
+                "Index Error",
+                "Could not index that folder.",
+                detail="The folder may be unreadable or contain unsupported files.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
 
     def _do_search(self):
         query = self.search_input.text().strip()

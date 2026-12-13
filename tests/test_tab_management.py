@@ -6,6 +6,8 @@ import fitz
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
+from pdfreader_lib import dialogs
+
 
 @pytest.fixture
 def tab_paths(make_pdf):
@@ -83,9 +85,7 @@ def test_cancel_preserves_dirty_tab_and_document(tab_window, qapp, monkeypatch):
     controller = win._form_for_current()
     controller.dirty = True
     document = win.document
-    monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Cancel)
-    )
+    monkeypatch.setattr(dialogs, "_run_message_box", lambda box: "cancel")
     win._close_tab(current_id)
     qapp.processEvents()
     assert current_id in win.tabs
@@ -97,9 +97,7 @@ def test_discard_closes_dirty_tab(tab_window, qapp, monkeypatch):
     win, _paths = tab_window
     current_id = win.current_tab_id
     win._form_for_current().dirty = True
-    monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Discard)
-    )
+    monkeypatch.setattr(dialogs, "_run_message_box", lambda box: "discard")
     win._close_tab(current_id)
     qapp.processEvents()
     assert current_id not in win.tabs
@@ -111,9 +109,7 @@ def test_save_path_closes_dirty_tab(tab_window, qapp, monkeypatch):
     win._form_for_current().dirty = True
     saved = []
     win._save_tab = lambda tab_id: saved.append(tab_id) or True
-    monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Save)
-    )
+    monkeypatch.setattr(dialogs, "_run_message_box", lambda box: "save")
     win._close_tab(current_id)
     qapp.processEvents()
     assert saved == [current_id]
