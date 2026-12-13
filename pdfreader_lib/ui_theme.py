@@ -194,7 +194,7 @@ def field_outline(
         return QColor(t.warning), Qt.PenStyle.SolidLine, 1
     color = QColor(t.accent)
     if not hover:
-        color.setAlpha(90)
+        color.setAlpha(55)
     return color, Qt.PenStyle.SolidLine, 1
 
 
