@@ -136,7 +136,7 @@ def _bare_window(qapp, monkeypatch):
 
 def test_many_tabs_shrink_and_prioritize_active(qapp, make_pdf, monkeypatch):
     win = _bare_window(qapp, monkeypatch)
-    win.resize(900, 900)
+    win.resize(1400, 900)
     qapp.processEvents()
     paths = [
         make_pdf(pages=1, label=f"very-long-document-name-{index}")
@@ -144,6 +144,13 @@ def test_many_tabs_shrink_and_prioritize_active(qapp, make_pdf, monkeypatch):
     ]
     for path in paths:
         win.open_pdf(str(path))
+    win._relayout_tabs()
+    qapp.processEvents()
+
+    # Resize after the tabs exist: this is the path that previously kept a
+    # stale QTabBar size cache and ignored active-tab priority.
+    win.resize(900, 900)
+    qapp.processEvents()
     win._relayout_tabs()
     qapp.processEvents()
 
@@ -157,6 +164,14 @@ def test_many_tabs_shrink_and_prioritize_active(qapp, make_pdf, monkeypatch):
     inactive = [widths[i] for i in range(len(widths)) if i != active]
     assert widths[active] > bar.MIN_TAB_WIDTH
     assert widths[active] >= max(inactive)
+    expected_active = min(
+        full[active],
+        max(
+            bar.MIN_TAB_WIDTH,
+            bar._available_width - bar.MIN_TAB_WIDTH * (len(widths) - 1),
+        ),
+    )
+    assert widths[active] == expected_active
     assert any(widths[i] < full[i] for i in range(len(widths)) if i != active)
     win.close()
     qapp.processEvents()

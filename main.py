@@ -1061,6 +1061,7 @@ class _DropTabBar(QTabBar):
         self.setDrawBase(False)
         self.setDocumentMode(True)
         self._available_width = 0
+        self._relayouting = False
         self.currentChanged.connect(lambda _index: self.relayout())
 
     def dragEnterEvent(self, event):
@@ -1172,8 +1173,19 @@ class _DropTabBar(QTabBar):
         return QSize(self.MIN_TAB_WIDTH, base.height())
 
     def relayout(self) -> None:
-        self.updateGeometry()
-        self.update()
+        # QTabBar caches tab size hints.  Re-applying each text through the
+        # base class invalidates the cache so a resize/active-tab change is
+        # reflected immediately instead of on the next theme/style change.
+        if self._relayouting:
+            return
+        self._relayouting = True
+        try:
+            for index in range(self.count()):
+                super().setTabText(index, self.tabText(index))
+            self.updateGeometry()
+            self.update()
+        finally:
+            self._relayouting = False
 
 
 class PdfPageLabel(QLabel):
