@@ -303,7 +303,14 @@ def _add_text(doc: fitz.Document, obj: EditObject) -> EditObject:
         style=_style_css(obj.style),
     )
     try:
-        annot.set_info(title="OpenReader", subject="OpenReader editable text")
+        # /Contents is the plain-text alternative viewers use for selection,
+        # search and copy; rich text lives in /RC.  Without it, FreeText text
+        # is not reliably selectable outside OpenReader.
+        annot.set_info(
+            title="OpenReader",
+            subject="OpenReader editable text",
+            content=obj.text,
+        )
     except Exception:
         pass
     annot.update()
@@ -366,7 +373,35 @@ def add_object(doc: fitz.Document, obj: EditObject) -> EditObject:
 def _image_bytes(doc: fitz.Document, xref: int) -> bytes:
     try:
         extracted = doc.extract_image(xref)
-        return extracted.get("image", b"") or b""
+        image = extracted.get("image", b"") or b""
+        smask = int(extracted.get("smask") or 0)
+        if not image or not smask:
+            return image
+        # PyMuPDF stores transparency in a separate SMask XObject.  The base
+        # image alone is opaque, so re-editing a transparent signature/image
+        # would lose its alpha and paint an opaque background.  Composite the
+        # mask back into an RGBA PNG.
+        mask_bytes = doc.extract_image(smask).get("image", b"") or b""
+        if not mask_bytes:
+            return image
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(image)) as base_img, Image.open(
+                io.BytesIO(mask_bytes)
+            ) as mask_img:
+                base = base_img.convert("RGBA")
+                alpha = mask_img.convert("L")
+                if alpha.size != base.size:
+                    alpha = alpha.resize(base.size)
+                base.putalpha(alpha)
+                buffer = io.BytesIO()
+                base.save(buffer, "PNG")
+                return buffer.getvalue()
+        except Exception:
+            # Compositing is best-effort; the opaque base image is still
+            # re-editable and preferable to losing the payload entirely.
+            return image
     except Exception:
         return b""
 
@@ -392,6 +427,14 @@ def _objects_on_page(doc: fitz.Document, page_index: int) -> list[EditObject]:
         images = []
     for image in images:
         xref = int(image[0])
+        # A page's resources can reference an XObject shared with other pages
+        # (common after garbage-collected saves).  Only objects actually
+        # painted on this page belong here.
+        try:
+            if not page.get_image_rects(xref):
+                continue
+        except Exception:
+            pass
         meta = get_object_meta(doc, xref)
         if meta and meta.get("kind") in (SIGNATURE_KIND, IMAGE_KIND):
             obj = EditObject.from_meta(

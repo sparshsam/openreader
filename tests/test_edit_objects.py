@@ -19,6 +19,17 @@ def _png(color=(200, 30, 60, 255), size=(60, 30)) -> bytes:
     return buffer.getvalue()
 
 
+def _transparent_png(size=(60, 30)) -> bytes:
+    """Half opaque, half fully transparent; exercises the PDF SMask path."""
+    image = Image.new("RGBA", size, (0, 0, 0, 0))
+    for x in range(size[0] // 2):
+        for y in range(size[1]):
+            image.putpixel((x, y), (200, 30, 60, 255))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
 def _blank_doc():
     doc = fitz.open()
     doc.new_page(width=612, height=792)
@@ -135,6 +146,68 @@ def test_text_rotation_roundtrip(tmp_path):
         assert eo.list_objects(reopened)[0].rotation == 90
     finally:
         reopened.close()
+
+
+def test_multipage_save_does_not_duplicate_shared_resources(tmp_path):
+    """An image drawn on one page must be returned once after a full save.
+
+    PyMuPDF can place the image XObject in every page's resource dictionary
+    after a garbage-collected save.  Discovery must follow actual placement,
+    not resource presence, or the GUI sees phantom duplicates.
+    """
+    # A prior garbage-collected save makes all pages share one /Resources
+    # dictionary, which is common in real-world PDFs.  Adding an image then
+    # makes its XObject visible in the resources of every sharing page.
+    seed_doc = fitz.open()
+    for page_index in range(3):
+        page = seed_doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"page {page_index}", fontsize=11, fontname="helv")
+    seed = tmp_path / "shared-resources-seed.pdf"
+    seed_doc.save(seed, garbage=4, deflate=True)
+    seed_doc.close()
+
+    doc = fitz.open(seed)
+    eo.add_object(doc, _image_object(page_index=2))
+    path = tmp_path / "multipage-image.pdf"
+    eo.save_document(doc, path)
+    doc.close()
+
+    reopened = fitz.open(path)
+    try:
+        objects = eo.list_objects(reopened)
+        assert len(objects) == 1
+        assert objects[0].page_index == 2
+    finally:
+        reopened.close()
+
+
+def test_reopened_transparent_image_keeps_alpha(tmp_path):
+    """A PNG with transparency must survive save -> reopen with its alpha."""
+    doc = _blank_doc()
+    eo.add_object(doc, _image_object(image_png=_transparent_png()))
+    path = tmp_path / "transparent.pdf"
+    eo.save_document(doc, path)
+    doc.close()
+
+    reopened = fitz.open(path)
+    try:
+        obj = eo.list_objects(reopened)[0]
+        image = Image.open(io.BytesIO(obj.image_png))
+        assert image.mode in ("RGBA", "LA")
+        assert image.convert("RGBA").getchannel("A").getextrema()[0] == 0
+    finally:
+        reopened.close()
+
+
+def test_freetext_annotation_exposes_plain_text_contents():
+    """FreeText /Contents must carry the text so viewers can select/search it."""
+    doc = _blank_doc()
+    obj = eo.add_object(doc, _text_object())
+    try:
+        annot = next(iter(doc[0].annots()))
+        assert annot.info.get("content") == obj.text
+    finally:
+        doc.close()
 
 
 def test_add_image_persists_and_removes_visually(tmp_path):
