@@ -13,7 +13,7 @@ Keep changes boring, explicit, and release-safe. Full architecture and command r
 | **Active branch** | `feat/v1.3.0-fill-edit-sign` |
 | **Open PR** | **#107** — implementation head **`7106ae5`**; the documentation-handoff commit follows on the same branch/PR |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **261 passed, 18 skipped**; CI green on the implementation head |
+| **Tests** | **314 passed, 18 skipped**; CI green on the implementation head |
 | **Installed app** | Untouched; no Store submission |
 | **Branch protection** | PR required; 0 required approvals; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
 
@@ -59,7 +59,7 @@ Do not merge, tag, publish, or submit to the Store until Sparsh approves the run
   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
   python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
   ```
-- Current suite: **261 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
+- Current suite: **314 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
 - Preserve PDF pre-validation, resource limits, dependency pins, pip-audit, Bandit, and Dependabot.
 - Do not expose raw exception internals in user-facing dialogs.
 - When pushing with `gh`/`git` in this environment, prefix with `env -u GITHUB_TOKEN` (an invalid env token shadows the working login).

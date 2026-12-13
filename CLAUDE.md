@@ -15,7 +15,7 @@ Privacy-first, **local-only** desktop PDF utility for Windows (macOS experimenta
 | **Active branch** | `feat/v1.3.0-fill-edit-sign` |
 | **Open PR** | **#107** — https://github.com/sparshsam/openreader/pull/107 — implementation head **`7106ae5`**; the documentation-handoff commit follows on this branch and is the current PR head |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **261 passed, 18 skipped** (local Python 3.14 and CI Python 3.11) |
+| **Tests** | **314 passed, 18 skipped** (local Python 3.14 and CI Python 3.11) |
 | **CI** | All checks green on the implementation head: Validate, Security, python-security, Windows build (MSIX), macOS Apple Silicon + Intel, CodeQL/Analyze, Cloudflare Pages |
 | **Branch protection** | PR required; **0 required approvals**; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
 | **Installed app** | Untouched; no Microsoft Store submission |
@@ -122,7 +122,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
 python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
 ```
 
-- Current: **261 passed, 18 skipped** (pre-existing skips).
+- Current: **314 passed, 18 skipped** (pre-existing skips).
 - New v1.3.0 suites: `test_edit_objects.py` (16), `test_edit_gui.py` (16), `test_signature_store.py` (5), plus the ported form/MCP suites (`test_form_fields.py`, `test_form_gui.py`, `test_mcp_server.py`).
 - Packaging: `tests/test_packaging.py` — 7/7 (version alignment, frozen identity, `.pdf` association, MinVersion).
 - CI required checks: **`Validate`** (compile + pytest), **`Security`** (pip-audit + Bandit), **`build`** (Windows PyInstaller + MSIX). Also run: macOS builds, python-security, CodeQL/Analyze, Cloudflare Pages.

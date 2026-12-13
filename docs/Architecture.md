@@ -43,6 +43,9 @@ OpenReader is a local-first desktop PDF utility built with Python and PySide6 (Q
 | Editing model | `pdfreader_lib/edit_objects.py` | Qt-free text/signature/image objects, `OpenReaderData` metadata, atomic save, flattened export, signature detection |
 | Editing UI | `pdfreader_lib/edit_gui.py` | Per-tab edit controller, page overlays, inline text editor, signature dialog, undo/redo |
 | Signatures | `pdfreader_lib/signature_store.py` | Local-only PNG signature library with delete/clear controls |
+| UI tokens | `pdfreader_lib/ui_theme.py` | Semantic colors, typography, form/dialog/chrome style helpers |
+| Dialogs | `pdfreader_lib/dialogs.py` | Semantic message boxes with readable roles and safe defaults |
+| DEV isolation | `pdfreader_lib/dev_isolation.py` | Fail-closed settings/state/IPC isolation for development builds |
 | MCP Server | `pdfreader_lib/mcp_server.py` | Model Context Protocol server for AI agent integration (19 tools) |
 
 ## Key Architecture Decisions
@@ -56,6 +59,22 @@ OpenReader is a local-first desktop PDF utility built with Python and PySide6 (Q
 7. **Theme-aware design system.** A single 44 px toolbar groups file, page, zoom, annotation, and search actions. Icons are drawn as vectors from one factory (`_make_toolbar_icon`) in the active theme's palette, and both light and dark stylesheets share the same neutral tokens with the OpenReader accent.
 8. **Editing is persisted, never painted on top.** Text objects are native `FreeText` annotations; signatures and images are image XObjects in page content. Both carry an `OpenReaderData` JSON key so OpenReader can find and re-edit them after save/reopen. There is no sidecar or temporary canvas that is lost on save.
 9. **Safe writes.** Saves use a temp file in the same directory plus `os.replace`; encryption is preserved with `PDF_ENCRYPT_KEEP`. Flattened export uses `Document.bake` on a copy, so the original file is untouched. Documents with digital-signature fields warn before editing/saving; encrypted documents and rotated pages are read-only for editing.
+
+## UI Design System (v1.3.0 refinement)
+
+The document is the authoritative visual layer. Inactive form fields show the
+PDF's native widget appearance; a focused field becomes an opaque editor whose
+paper color is sampled from the rendered page and whose font, size, color and
+alignment come from the PDF widget. Checkbox and radio overlays are transparent
+hit targets with hidden Qt indicators; changing them updates the document and
+repaints the page.
+
+Application chrome is separate from document appearance. Semantic tokens live in
+`pdfreader_lib/ui_theme.py`; dialogs use `pdfreader_lib/dialogs.py` with
+restrained error/warning/success/info roles and safe defaults. The context
+formatting toolbar is hidden until an object is selected. See
+[UI-STANDARDS.md](UI-STANDARDS.md) for the platform-independent rules and the
+CSS-variable mapping for the planned OpenReader Web implementation.
 
 ## Editing Pipeline (v1.3.0)
 
