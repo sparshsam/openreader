@@ -11,15 +11,20 @@ from datetime import datetime
 from pathlib import Path
 
 import fitz
-from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QStandardPaths, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QButtonGroup,
+    QCalendarWidget,
     QCheckBox,
+    QColorDialog,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDockWidget,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -35,6 +40,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QScrollBar,
     QSizePolicy,
@@ -47,12 +53,14 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QToolBar,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 
-__version__ = "1.2.8"
+__version__ = "1.3.0"
 GITHUB_REPO = "sparshsam/openreader"
 IPC_SERVER_NAME = "OpenReader-IPC"
 RECENT_FILES_MAX = 10
@@ -105,9 +113,18 @@ except ImportError:
 
 # Windows default-app detection (stdlib only; no-op on non-Windows).
 from pdfreader_lib import win_default_apps
+from pdfreader_lib import dev_isolation
+from pdfreader_lib import ui_theme
+from pdfreader_lib import dialogs
 
 # Install-source detection for channel-aware updates (stdlib only).
 from pdfreader_lib import install_source
+
+# AcroForm field intelligence (Phase 2) — shared with the MCP server.
+from pdfreader_lib import form_fields as _ff
+from pdfreader_lib import edit_gui as edit_ui
+from pdfreader_lib import edit_objects as eo
+from pdfreader_lib import signature_store as sig_store
 
 
 # ---------------------------------------------------------------------------
@@ -128,8 +145,10 @@ class TabData:
     current_render_zoom: float = 1.0
     selected_text: str = ""
     selected_rects: list = field(default_factory=list)
+    selection_pages: dict = field(default_factory=dict)
     ocr_text_pages: OrderedDict = field(default_factory=OrderedDict)
     ocr_warning_shown: bool = False
+    encrypted: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +304,41 @@ QToolBar#MainToolbar QToolButton#SemanticToggle:checked {
 }
 QToolBar#MainToolbar QToolButton#SemanticToggle:disabled {
     color: #aaabb2;
+}
+QToolBar#ContextToolbar {
+    background-color: #fbfbfc;
+    border: none;
+    border-bottom: 1px solid #e8e8ec;
+    padding: 4px 10px;
+    spacing: 4px;
+}
+QToolBar#ContextToolbar QToolButton#CtxButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 8px;
+    color: #1b1b1f;
+    font-size: 12px;
+}
+QToolBar#ContextToolbar QToolButton#CtxButton:hover {
+    background-color: rgba(0, 0, 0, 0.05);
+}
+QToolBar#ContextToolbar QToolButton#CtxButton:checked {
+    background-color: rgba(255, 37, 95, 0.10);
+    border-color: rgba(255, 37, 95, 0.30);
+}
+QToolBar#ContextToolbar QLabel#CtxLabel {
+    color: #6e6f76;
+    font-size: 12px;
+}
+QToolBar#ContextToolbar QComboBox#CtxCombo,
+QToolBar#ContextToolbar QSpinBox#CtxSpin {
+    background-color: #ffffff;
+    color: #1b1b1f;
+    border: 1px solid #dfe0e4;
+    border-radius: 5px;
+    padding: 3px 6px;
+    min-height: 22px;
 }
 QTabBar {
     background: transparent;
@@ -664,6 +718,41 @@ QToolBar#MainToolbar QToolButton#SemanticToggle:checked {
 QToolBar#MainToolbar QToolButton#SemanticToggle:disabled {
     color: #55565e;
 }
+QToolBar#ContextToolbar {
+    background-color: #222327;
+    border: none;
+    border-bottom: 1px solid #2b2c31;
+    padding: 4px 10px;
+    spacing: 4px;
+}
+QToolBar#ContextToolbar QToolButton#CtxButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 8px;
+    color: #ececed;
+    font-size: 12px;
+}
+QToolBar#ContextToolbar QToolButton#CtxButton:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+QToolBar#ContextToolbar QToolButton#CtxButton:checked {
+    background-color: rgba(255, 77, 122, 0.14);
+    border-color: rgba(255, 77, 122, 0.40);
+}
+QToolBar#ContextToolbar QLabel#CtxLabel {
+    color: #9b9ca4;
+    font-size: 12px;
+}
+QToolBar#ContextToolbar QComboBox#CtxCombo,
+QToolBar#ContextToolbar QSpinBox#CtxSpin {
+    background-color: #2a2b30;
+    color: #ececed;
+    border: 1px solid #3a3b42;
+    border-radius: 5px;
+    padding: 3px 6px;
+    min-height: 22px;
+}
 QTabBar {
     background: transparent;
 }
@@ -905,8 +994,205 @@ class PdfSafetyError(Exception):
     pass
 
 
+class _DropWidget(QWidget):
+    """Widget that forwards external file drags to the main window."""
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
+
+
+class _DropScrollArea(QScrollArea):
+    """Scroll area that forwards external file drags to the main window."""
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
+
+
+class _DropTabBar(QTabBar):
+    """Adaptive tab bar: forwards file drags and sizes tabs to the window.
+
+    Width policy:
+    - When all full filenames fit, every tab gets its full text width; a short
+      filename is never stretched across the bar.
+    - When space is tight, the active tab keeps its full width first; inactive
+      tabs shrink toward a readable minimum.
+    - If even the minimums do not fit, the bar overflows into scroll buttons.
+    """
+
+    MIN_TAB_WIDTH = 88
+    CLOSE_PADDING = 32
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setElideMode(Qt.TextElideMode.ElideRight)
+        self.setUsesScrollButtons(True)
+        self.setExpanding(False)
+        self.setMovable(True)
+        self.setDrawBase(False)
+        self.setDocumentMode(True)
+        self._available_width = 0
+        self._relayouting = False
+        self.currentChanged.connect(lambda _index: self.relayout())
+
+    def dragEnterEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self.window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        super().dropEvent(event)
+
+    # -- adaptive sizing -------------------------------------------------
+
+    def set_available_width(self, width: int) -> None:
+        self._available_width = max(0, int(width))
+        self.relayout()
+
+    def tabInserted(self, index: int) -> None:
+        super().tabInserted(index)
+        self.relayout()
+
+    def tabRemoved(self, index: int) -> None:
+        super().tabRemoved(index)
+        self.relayout()
+
+    def setTabText(self, index: int, text: str) -> None:
+        super().setTabText(index, text)
+        self.relayout()
+
+    def _full_width(self, index: int) -> int:
+        text = self.tabText(index)
+        metrics = QFontMetrics(self.font())
+        return max(
+            self.MIN_TAB_WIDTH,
+            metrics.horizontalAdvance(text) + self.CLOSE_PADDING,
+        )
+
+    def _compute_widths(self) -> list[int]:
+        count = self.count()
+        if count == 0:
+            return []
+        available = self._available_width or self.width()
+        full = [self._full_width(index) for index in range(count)]
+        if available <= 0:
+            return full
+        if sum(full) <= available:
+            return full
+        if available < self.MIN_TAB_WIDTH * count:
+            # Not enough room for readable tabs; keep the minimum and let the
+            # tab bar's scroll buttons handle overflow.
+            return [self.MIN_TAB_WIDTH] * count
+
+        active = max(0, min(self.currentIndex(), count - 1))
+        active_width = full[active]
+        minimum_others = self.MIN_TAB_WIDTH * (count - 1)
+        if active_width + minimum_others > available:
+            active_width = max(
+                self.MIN_TAB_WIDTH, available - minimum_others
+            )
+
+        widths = [self.MIN_TAB_WIDTH] * count
+        widths[active] = active_width
+        inactive = [index for index in range(count) if index != active]
+        if not inactive:
+            return widths
+
+        remaining = max(0, available - sum(widths))
+        fair = remaining // len(inactive)
+        for index in inactive:
+            widths[index] = min(
+                full[index], max(self.MIN_TAB_WIDTH, fair)
+            )
+
+        leftover = max(0, available - sum(widths))
+        for index in inactive:
+            if leftover <= 0:
+                break
+            add = min(leftover, full[index] - widths[index])
+            if add > 0:
+                widths[index] += add
+                leftover -= add
+        if leftover > 0:
+            widths[active] = min(
+                full[active], widths[active] + leftover
+            )
+        return widths
+
+    def tabSizeHint(self, index: int) -> QSize:
+        widths = self._compute_widths()
+        width = (
+            widths[index]
+            if 0 <= index < len(widths)
+            else self.MIN_TAB_WIDTH
+        )
+        base = super().tabSizeHint(index)
+        return QSize(width, base.height())
+
+    def minimumTabSizeHint(self, index: int) -> QSize:
+        base = super().minimumTabSizeHint(index)
+        return QSize(self.MIN_TAB_WIDTH, base.height())
+
+    def relayout(self) -> None:
+        # QTabBar caches tab size hints.  Re-applying each text through the
+        # base class invalidates the cache so a resize/active-tab change is
+        # reflected immediately instead of on the next theme/style change.
+        if self._relayouting:
+            return
+        self._relayouting = True
+        try:
+            for index in range(self.count()):
+                super().setTabText(index, self.tabText(index))
+            self.updateGeometry()
+            self.update()
+        finally:
+            self._relayouting = False
+
+
 class PdfPageLabel(QLabel):
-    selection_finished = Signal(QRect)
+    # start_page, start_global, current_global, phase ("start"/"update"/"finish")
+    selection_drag = Signal(int, QPoint, QPoint, str)
+    word_selected = Signal(int, QPoint)
+    context_menu_requested = Signal(int, QPoint)
     sticky_note_requested = Signal(QPoint)
 
     def __init__(self, text="", parent=None):
@@ -914,7 +1200,12 @@ class PdfPageLabel(QLabel):
         self.drag_start = None
         self.drag_current = None
         self.annotation_mode = None  # None or "sticky_note"
+        self.page_index = -1
+        self.zoom = 1.0
+        self._drop_window = None
         self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._context_menu)
 
     def clear_drag_selection(self):
         self.drag_start = None
@@ -943,6 +1234,12 @@ class PdfPageLabel(QLabel):
             self.drag_start = event.position().toPoint()
             self.drag_current = self.drag_start
             self.update()
+            self.selection_drag.emit(
+                self.page_index,
+                self.mapToGlobal(self.drag_start),
+                self.mapToGlobal(self.drag_start),
+                "start",
+            )
             event.accept()
             return
         super().mousePressEvent(event)
@@ -951,6 +1248,12 @@ class PdfPageLabel(QLabel):
         if self.drag_start is not None:
             self.drag_current = event.position().toPoint()
             self.update()
+            self.selection_drag.emit(
+                self.page_index,
+                self.mapToGlobal(self.drag_start),
+                self.mapToGlobal(self.drag_current),
+                "update",
+            )
             event.accept()
             return
         super().mouseMoveEvent(event)
@@ -958,12 +1261,51 @@ class PdfPageLabel(QLabel):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.drag_start is not None:
             self.drag_current = event.position().toPoint()
-            rect = QRect(self.drag_start, self.drag_current).normalized()
+            start_global = self.mapToGlobal(self.drag_start)
+            end_global = self.mapToGlobal(self.drag_current)
             self.clear_drag_selection()
-            self.selection_finished.emit(rect)
+            self.selection_drag.emit(
+                self.page_index, start_global, end_global, "finish"
+            )
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self.pixmap() is not None:
+            self.clear_drag_selection()
+            self.word_selected.emit(
+                self.page_index, event.position().toPoint()
+            )
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _context_menu(self, pos):
+        self.context_menu_requested.emit(
+            self.page_index, self.mapToGlobal(pos)
+        )
+
+    def _forward_window(self):
+        return self._drop_window or self.window()
+
+    def dragEnterEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drag_event") and window._handle_drag_event(self, event):
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        window = self._forward_window()
+        if hasattr(window, "_handle_drop_event") and window._handle_drop_event(self, event):
+            return
+        event.ignore()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1173,6 +1515,70 @@ def _draw_close_icon(p: QPainter, s: float, c: dict[str, str]):
     p.drawLine(QPointF(12.8, 5.2), QPointF(5.2, 12.8))
 
 
+def _draw_fill_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["stroke"], 1.5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(3.0, 3.5, 8.2, 11.0), 1.5, 1.5)
+    p.setPen(_icon_pen(c["muted"], 1.2))
+    p.drawLine(QPointF(4.8, 6.2), QPointF(9.2, 6.2))
+    p.drawLine(QPointF(4.8, 8.6), QPointF(8.4, 8.6))
+    p.setPen(_icon_pen(c["accent"], 1.7))
+    p.drawLine(QPointF(10.0, 7.2), QPointF(14.4, 11.6))
+    p.drawLine(QPointF(14.4, 11.6), QPointF(14.4, 14.0))
+    p.drawLine(QPointF(14.4, 14.0), QPointF(12.0, 14.0))
+
+
+def _draw_text_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["stroke"], 1.8))
+    p.drawLine(QPointF(4.0, 4.2), QPointF(14.0, 4.2))
+    p.drawLine(QPointF(9.0, 4.2), QPointF(9.0, 14.6))
+    p.drawLine(QPointF(6.2, 14.6), QPointF(11.8, 14.6))
+
+
+def _draw_calendar_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["muted"], 1.35))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(2.6 * s, 3.0 * s, 10.8 * s, 10.2 * s), 1.6, 1.6)
+    p.drawLine(QPointF(2.6 * s, 6.2 * s), QPointF(13.4 * s, 6.2 * s))
+    p.drawLine(QPointF(5.6 * s, 2.0 * s), QPointF(5.6 * s, 4.2 * s))
+    p.drawLine(QPointF(10.4 * s, 2.0 * s), QPointF(10.4 * s, 4.2 * s))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(c["accent"]))
+    for x in (5.8, 8.7, 11.2):
+        p.drawEllipse(QPointF(x * s, 9.0 * s), 1.0, 1.0)
+
+
+def _draw_signature_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["stroke"], 1.6))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.moveTo(3.4, 13.8)
+    path.cubicTo(6.2, 10.4, 8.4, 4.4, 11.6, 4.4)
+    path.cubicTo(14.4, 4.4, 12.6, 9.6, 8.6, 12.4)
+    p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(c["accent"]))
+    nib = QPolygonF([QPointF(13.0, 3.2), QPointF(15.2, 5.4), QPointF(13.2, 7.4), QPointF(11.0, 5.2)])
+    p.drawPolygon(nib)
+
+
+def _draw_image_icon(p: QPainter, s: float, c: dict[str, str]):
+    p.setPen(_icon_pen(c["stroke"], 1.5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(2.8, 3.8, 12.4, 10.4), 1.5, 1.5)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(c["accent"]))
+    p.drawEllipse(QPointF(6.3, 7.0), 1.2, 1.2)
+    p.setPen(_icon_pen(c["muted"], 1.35))
+    path = QPainterPath()
+    path.moveTo(3.4, 13.0)
+    path.lineTo(7.0, 9.4)
+    path.lineTo(9.4, 11.8)
+    path.lineTo(11.3, 9.9)
+    path.lineTo(14.4, 13.0)
+    p.drawPath(path)
+
+
 _TOOLBAR_ICONS = {
     "open": _draw_open_icon,
     "save": _draw_save_icon,
@@ -1190,6 +1596,11 @@ _TOOLBAR_ICONS = {
     "sticky": _draw_sticky_icon,
     "search": _draw_search_icon,
     "close": _draw_close_icon,
+    "fill": _draw_fill_icon,
+    "text": _draw_text_icon,
+    "signature": _draw_signature_icon,
+    "image": _draw_image_icon,
+    "calendar": _draw_calendar_icon,
 }
 
 
@@ -1256,6 +1667,920 @@ def _make_empty_state_icon(dark_mode: bool, size: int = 60) -> QPixmap:
 
 
 # ---------------------------------------------------------------------------
+# AcroForm overlays — Phase 2 PDF Form Intelligence (v1.3.0 / 1.3.1 / 1.3.2)
+# ---------------------------------------------------------------------------
+#
+# The FormController owns one tab's AcroForm state: native Qt overlay widgets
+# positioned over each fillable field rect (Approach A), a dirty flag, advisory
+# validation, autosave/recovery via FormStateStore, and the data feeding the
+# Form Navigator dock. All field logic lives in pdfreader_lib.form_fields.
+
+
+class _FormLineEdit(QLineEdit):
+    """Single-line text field overlay."""
+
+    def __init__(self, controller, field):
+        super().__init__()
+        self._controller = controller
+        self._field = field
+        if field.password:
+            self.setEchoMode(QLineEdit.Password)
+        if field.max_length:
+            self.setMaxLength(field.max_length)
+        self.textEdited.connect(lambda _t: controller.on_edited(field))
+        self.editingFinished.connect(lambda: controller.on_commit(field, self.text()))
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._controller.on_focus(self._field)
+
+
+class _FormMultilineEdit(QTextEdit):
+    """Multiline text field overlay."""
+
+    def __init__(self, controller, field):
+        super().__init__()
+        self._controller = controller
+        self._field = field
+        self.setFrameShape(QFrame.NoFrame)
+        self.setTabChangesFocus(True)  # Tab moves between fields, not tabs
+        if field.max_length:
+            self.textChanged.connect(lambda: self._enforce_max_length())
+
+    def _enforce_max_length(self):
+        text = self.toPlainText()
+        limit = self._field.max_length
+        if limit and len(text) > limit:
+            cursor = self.textCursor()
+            pos = cursor.position()
+            self.blockSignals(True)
+            self.setPlainText(text[:limit])
+            cursor.setPosition(min(pos, limit))
+            self.setTextCursor(cursor)
+            self.blockSignals(False)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._controller.on_focus(self._field)
+
+
+def _paint_toggle_fallback(widget, field, checked: bool, radio: bool) -> None:
+    """Draw a state indicator when the PDF has no usable widget appearance."""
+    if field.has_appearance:
+        return
+    dark = bool(getattr(getattr(widget, "_controller", None), "window", None)
+                and widget._controller.window._dark_mode)
+    accent = QColor(ui_theme.semantic("accent", dark))
+    muted = QColor(ui_theme.semantic("text_muted", dark))
+    painter = QPainter(widget)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    rect = widget.rect().adjusted(3, 3, -3, -3)
+    if rect.width() <= 2 or rect.height() <= 2:
+        painter.end()
+        return
+    painter.setPen(QPen(accent if checked else muted, 1.5))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    if radio:
+        painter.drawEllipse(rect)
+        if checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            dot = max(2, min(rect.width(), rect.height()) // 3)
+            painter.drawEllipse(rect.center(), dot, dot)
+    else:
+        painter.drawRoundedRect(rect, 2, 2)
+        if checked:
+            painter.setPen(
+                QPen(
+                    accent,
+                    2.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            painter.drawLine(
+                rect.left() + 4,
+                rect.center().y(),
+                rect.center().x() - 1,
+                rect.bottom() - 4,
+            )
+            painter.drawLine(
+                rect.center().x() - 1,
+                rect.bottom() - 4,
+                rect.right() - 4,
+                rect.top() + 4,
+            )
+    painter.end()
+
+
+class _FormCheck(QCheckBox):
+    """Checkbox overlay."""
+
+    def __init__(self, controller, field):
+        super().__init__()
+        self._controller = controller
+        self._field = field
+        self.toggled.connect(lambda checked: controller.on_toggled(field, checked))
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._controller.on_focus(self._field)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        _paint_toggle_fallback(self, self._field, self.isChecked(), False)
+
+
+class _FormRadio(QRadioButton):
+    """Radio overlay with a fallback indicator for appearance-less PDFs."""
+
+    def __init__(self, controller, field, parent=None):
+        super().__init__(parent)
+        self._controller = controller
+        self._field = field
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        _paint_toggle_fallback(self, self._field, self.isChecked(), True)
+
+
+class _FormCombo(QComboBox):
+    """Combo/listbox overlay."""
+
+    def __init__(self, controller, field):
+        super().__init__()
+        self._controller = controller
+        self._field = field
+        for choice in field.choices:
+            self.addItem(choice)
+        self.setEditable(bool(field.editable_choice))
+        self.currentTextChanged.connect(lambda _t: controller.on_edited(field))
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._controller.on_focus(self._field)
+
+
+# Overlay colors — brand accent #ff255F for focus, blue accent for fillables.
+_FORM_FILLABLE_BORDER = (37, 99, 235, 150)
+_FORM_FILLABLE_FILL = (37, 99, 235, 26)
+_FORM_READONLY_BORDER = (150, 150, 150, 130)
+_FORM_REQUIRED_EMPTY_BORDER = (245, 158, 11, 200)
+_FORM_FOCUS_BORDER = (255, 37, 95)
+
+_PDF_FONT_ALIASES = {
+    "helv": "Helvetica",
+    "helvetica": "Helvetica",
+    "arial": "Arial",
+    "tiro": "Times New Roman",
+    "times": "Times New Roman",
+    "times-roman": "Times New Roman",
+    "times new roman": "Times New Roman",
+    "cour": "Courier New",
+    "courier": "Courier New",
+    "courier new": "Courier New",
+}
+
+
+def _pdf_font_family(name: str) -> str:
+    key = (name or "").strip().lower()
+    return _PDF_FONT_ALIASES.get(key, name or "Helvetica")
+
+
+def _pdf_font_size(field) -> float:
+    if field.text_fontsize and field.text_fontsize > 0:
+        return max(6.0, min(72.0, float(field.text_fontsize)))
+    height = max(1.0, float(field.rect[3]) - float(field.rect[1]))
+    return max(8.0, min(18.0, height * 0.62))
+
+
+def _pdf_alignment(value: int):
+    return {
+        1: Qt.AlignmentFlag.AlignHCenter,
+        2: Qt.AlignmentFlag.AlignRight,
+    }.get(int(value or 0), Qt.AlignmentFlag.AlignLeft)
+
+
+def _pdf_ink(rgb) -> str:
+    try:
+        channels = [max(0, min(255, int(round(float(v) * 255)))) for v in rgb[:3]]
+    except (TypeError, ValueError):
+        return "#000000"
+    return "#{:02x}{:02x}{:02x}".format(*channels)
+
+
+class _FormController(QObject):
+    """Owns one tab's AcroForm overlays, dirty tracking and autosave."""
+
+    def __init__(self, window, tab_id: int):
+        super().__init__(window)
+        self.window = window
+        self.tab_id = tab_id
+        self.fields: list = []
+        self._by_name: dict = {}
+        self._widgets: dict = {}          # QWidget -> FormField
+        self._widget_meta: dict = {}      # QWidget -> paper/ink/font metadata
+        self._field_widgets: dict = {}    # field.name -> list[QWidget]
+        self._radio_buttons: dict = {}    # QRadioButton -> (field, caption)
+        self._radio_groups: dict = {}     # field.name -> QButtonGroup
+        self._button_group = None
+        self.dirty = False
+        self.readonly = False
+        self._dirty_names: set = set()
+        self._seeding = 0
+        self._current_index = -1
+        self._user_overrides: dict = {}   # "page:name" -> detected_type
+        self._state_store = None
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(1200)
+        self._autosave_timer.timeout.connect(self._autosave_now)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def load(self, doc, path) -> int:
+        """Build the field index for a document. Returns the field count."""
+        self.fields = _ff.build_field_index(doc)
+        _ff.annotate_field_types(self.fields, doc)
+        self._by_name = {f.name: f for f in self.fields}
+        self.dirty = False
+        self._dirty_names = set()
+        self._current_index = -1
+        self._user_overrides = {}
+        self._state_store = getattr(self.window, "_form_store", None)
+        self._apply_stored_state(path)
+        return len(self.fields)
+
+    @property
+    def editable_fields(self):
+        return [f for f in self.fields if f.is_editable()]
+
+    def detach_all(self):
+        """Remove every overlay widget from the UI."""
+        for widget in list(self._widgets.keys()):
+            widget.setParent(None)
+            widget.deleteLater()
+        self._widgets = {}
+        self._field_widgets = {}
+        self._radio_buttons = {}
+        self._radio_groups = {}
+        self._button_group = None
+
+    def detach_page(self, label):
+        """Remove overlay widgets attached to a single page label."""
+        self._clear_overlays(label)
+
+    # ------------------------------------------------------------------
+    # Overlay rendering
+    # ------------------------------------------------------------------
+
+    def attach_page(self, label, page_index, zoom, page_rect):
+        """Create/reposition overlay widgets for one rendered page label."""
+        self._clear_overlays(label)
+        if not self.fields:
+            return
+        page_fields = [f for f in self.fields if f.page_index == page_index]
+        if not page_fields:
+            return
+        self._seeding += 1
+        try:
+            for field in page_fields:
+                if not field.is_editable():
+                    continue
+                if field.field_type == _ff.FieldType.RADIO:
+                    self._attach_radio(label, field, zoom, page_rect)
+                    continue
+                widget = self._make_widget(field, zoom)
+                widget.setParent(label)
+                widget.setGeometry(
+                    round((field.rect[0] - page_rect.x0) * zoom),
+                    round((field.rect[1] - page_rect.y0) * zoom),
+                    max(8, round((field.rect[2] - field.rect[0]) * zoom)),
+                    max(8, round((field.rect[3] - field.rect[1]) * zoom)),
+                )
+                self._widget_meta[widget] = {
+                    "field": field,
+                    "paper": self._sample_paper(label, field, page_rect),
+                    "ink": _pdf_ink(field.text_color),
+                    "family": _pdf_font_family(field.text_font),
+                    "size": _pdf_font_size(field) * zoom,
+                    "alignment": field.alignment,
+                }
+                self._apply_widget_state(widget, field, False)
+                widget.installEventFilter(self)
+                if isinstance(widget, QComboBox) and widget.isEditable():
+                    line_edit = widget.lineEdit()
+                    if line_edit is not None:
+                        line_edit.installEventFilter(self)
+                        self._widget_meta[line_edit] = self._widget_meta[widget]
+                widget.show()
+                self._register_widget(widget, field)
+                self._seed_widget(widget, field)
+                # v1.3.1 — visible date-picker affordance on detected date fields.
+                if (
+                    field.detected_type == _ff.TYPE_DATE
+                    and field.field_type in (_ff.FieldType.TEXT, _ff.FieldType.MULTILINE)
+                ):
+                    self._attach_date_button(label, field, zoom, page_rect)
+        finally:
+            self._seeding -= 1
+        self._set_tab_order(page_fields)
+
+    def _make_widget(self, field, zoom: float = 1.0):
+        ftype = field.field_type
+        if ftype == _ff.FieldType.MULTILINE:
+            widget = _FormMultilineEdit(self, field)
+            widget.textChanged.connect(lambda: self.on_edited(field))
+        elif ftype == _ff.FieldType.CHECKBOX:
+            widget = _FormCheck(self, field)
+        elif ftype in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX):
+            widget = _FormCombo(self, field)
+        else:
+            widget = _FormLineEdit(self, field)
+        family = _pdf_font_family(field.text_font)
+        size = _pdf_font_size(field) * zoom
+        widget.setFont(QFont(family, max(1, int(round(size)))))
+        align = _pdf_alignment(field.alignment)
+        if isinstance(widget, QTextEdit):
+            option = widget.document().defaultTextOption()
+            option.setAlignment(align)
+            widget.document().setDefaultTextOption(option)
+        elif isinstance(widget, QLineEdit):
+            widget.setAlignment(align)
+        elif isinstance(widget, QComboBox) and widget.isEditable():
+            widget.lineEdit().setAlignment(align)
+        widget.setAccessibleName(field.display_name())
+        widget.setToolTip(self._tooltip_for(field))
+        widget.setContextMenuPolicy(Qt.CustomContextMenu)
+        widget.customContextMenuRequested.connect(
+            lambda pos, w=widget, f=field: self._on_context_menu(w, f, pos)
+        )
+        return widget
+
+    def _attach_radio(self, label, field, zoom, page_rect):
+        group = QButtonGroup(label)
+        group.setExclusive(True)
+        for caption, opt_rect in zip(field.choices, field.option_rects):
+            rb = _FormRadio(self, field, label)
+            rb.setText("")
+            rb.setToolTip(caption)
+            rb.setAccessibleName(f"{field.display_name()} — {caption}")
+            rb.setGeometry(
+                round((opt_rect[0] - page_rect.x0) * zoom),
+                round((opt_rect[1] - page_rect.y0) * zoom),
+                max(8, round((opt_rect[2] - opt_rect[0]) * zoom)),
+                max(8, round((opt_rect[3] - opt_rect[1]) * zoom)),
+            )
+            rb.setEnabled(not self.readonly)
+            if field.value == caption:
+                rb.setChecked(True)
+            group.addButton(rb)
+            rb.clicked.connect(lambda _c, f=field, cap=caption: self.on_radio(f, cap))
+            self._widget_meta[rb] = {
+                "field": field,
+                "paper": self._sample_paper(label, field, page_rect),
+                "ink": _pdf_ink(field.text_color),
+                "family": _pdf_font_family(field.text_font),
+                "size": _pdf_font_size(field) * zoom,
+                "alignment": field.alignment,
+            }
+            self._apply_widget_state(rb, field, False)
+            rb.installEventFilter(self)
+            self._widgets[rb] = field
+            self._field_widgets.setdefault(field.name, []).append(rb)
+            self._radio_buttons[rb] = (field, caption)
+            rb.show()
+        self._button_group = group
+        self._radio_groups[field.name] = group
+
+    def _sample_paper(self, label, field, page_rect) -> str:
+        """Sample the rendered page around a field; never assume white."""
+        pixmap = label.pixmap()
+        if pixmap is None or pixmap.isNull() or float(page_rect.width) <= 0:
+            return "#ffffff"
+        image = pixmap.toImage()
+        if image.isNull():
+            return "#ffffff"
+        scale = image.width() / max(1.0, float(page_rect.width))
+        x0 = int((field.rect[0] - page_rect.x0) * scale)
+        x1 = int((field.rect[2] - page_rect.x0) * scale)
+        y0 = int((field.rect[1] - page_rect.y0) * scale)
+        y1 = int((field.rect[3] - page_rect.y0) * scale)
+        inset = max(1, min(3, (x1 - x0) // 4, (y1 - y0) // 4))
+        points = [
+            (x0 + inset, y0 + inset),
+            (max(x0, x1 - inset), y0 + inset),
+            (x0 + inset, max(y0, y1 - inset)),
+            (max(x0, x1 - inset), max(y0, y1 - inset)),
+            ((x0 + x1) // 2, y0 + inset),
+        ]
+        colors = []
+        for x, y in points:
+            if 0 <= x < image.width() and 0 <= y < image.height():
+                colors.append(image.pixelColor(x, y))
+        if not colors:
+            return "#ffffff"
+        middle = len(colors) // 2
+        red = sorted(c.red() for c in colors)[middle]
+        green = sorted(c.green() for c in colors)[middle]
+        blue = sorted(c.blue() for c in colors)[middle]
+        return QColor(red, green, blue).name()
+
+    def _apply_widget_state(self, widget, field, active: bool) -> None:
+        meta = self._widget_meta.get(widget)
+        if meta is None:
+            return
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        if field.field_type in (_ff.FieldType.CHECKBOX, _ff.FieldType.RADIO):
+            widget.setStyleSheet(ui_theme.checkbox_hit_qss(dark, active=active))
+            return
+        widget.setStyleSheet(
+            ui_theme.form_overlay_qss(
+                dark=dark,
+                paper=meta["paper"],
+                ink=meta["ink"],
+                font_family=meta["family"],
+                font_size=meta["size"],
+                align=str(meta["alignment"]),
+                multiline=field.field_type == _ff.FieldType.MULTILINE,
+                combo=field.field_type in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX),
+                active=active,
+                show_inactive_value=not field.has_appearance,
+            )
+        )
+
+    def _commit_native_value(self, field, value=None) -> None:
+        """Write the editor's value into the PDF appearance without saving.
+
+        Callers that already know the new value (checkbox/radio) pass it
+        explicitly so a pending page re-render cannot make the handler read a
+        stale widget state.
+        """
+        if self._seeding or self.window.document is None:
+            return
+        try:
+            if value is None:
+                value = self.current_value(field)
+            if field.field_type == _ff.FieldType.CHECKBOX:
+                value = bool(value)
+            else:
+                value = str(value or "")
+            if getattr(field, "value", None) == value:
+                return
+            if _ff.set_field_value(self.window.document, field, value):
+                field.value = value
+                self.window._refresh_page_pixmap(field.page_index)
+        except Exception as exc:
+            self.window.statusBar().showMessage(
+                f"Could not update field: {exc}", 5000
+            )
+
+    def eventFilter(self, obj, event):
+        meta = self._widget_meta.get(obj)
+        if meta is not None:
+            if event.type() == QEvent.FocusIn:
+                self._apply_widget_state(obj, meta["field"], True)
+            elif event.type() == QEvent.FocusOut:
+                self._commit_native_value(meta["field"])
+                self._apply_widget_state(obj, meta["field"], False)
+        return super().eventFilter(obj, event)
+
+    def _attach_date_button(self, label, field, zoom, page_rect):
+        """Small calendar button to the right of a detected date field."""
+        button = QToolButton(label)
+        button.setIcon(
+            _make_toolbar_icon(
+                _TOOLBAR_ICONS["calendar"],
+                bool(getattr(self.window, "_dark_mode", False)),
+                14,
+            )
+        )
+        button.setIconSize(QSize(14, 14))
+        button.setAutoRaise(True)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip("Pick a date")
+        button.setAccessibleName(f"Pick a date for {field.display_name()}")
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        button.setStyleSheet(
+            "QToolButton { background: transparent; border: none; "
+            "border-radius: 2px; padding: 1px; }"
+            f"QToolButton:hover {{ background: {ui_theme.semantic('accent_soft', dark)}; }}"
+        )
+        button.setGeometry(
+            round((field.rect[2] - page_rect.x0) * zoom),
+            round((field.rect[1] - page_rect.y0) * zoom),
+            max(16, round((field.rect[3] - field.rect[1]) * zoom)),
+            max(16, round((field.rect[3] - field.rect[1]) * zoom)),
+        )
+        button.clicked.connect(lambda _c, f=field: self._open_date_picker(f))
+        button.show()
+        # Keep it above the field widget so clicks reach it.
+        button.raise_()
+
+    def _open_date_picker(self, field):
+        dialog = QDialog(self.window)
+        dialog.setWindowTitle(f"Pick a date — {field.display_name()}")
+        dialog.setMinimumWidth(320)
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        dialog.setStyleSheet(ui_theme.dialog_qss(dark))
+        layout = QVBoxLayout(dialog)
+        calendar = QCalendarWidget()
+        calendar.setGridVisible(False)
+        calendar.setVerticalHeaderFormat(
+            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+        )
+        layout.addWidget(calendar)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            iso = calendar.selectedDate().toString("yyyy-MM-dd")
+            self._set_widget_value(field, iso)
+            self._mark_dirty(field)
+            self.on_commit(field, iso)
+
+    def _register_widget(self, widget, field):
+        self._widgets[widget] = field
+        self._field_widgets.setdefault(field.name, []).append(widget)
+        if self.readonly:
+            widget.setEnabled(False)
+
+    def _seed_widget(self, widget, field):
+        value = field.value
+        ftype = field.field_type
+        if ftype in (_ff.FieldType.TEXT, _ff.FieldType.MULTILINE):
+            if isinstance(widget, QTextEdit):
+                widget.setPlainText(str(value))
+            else:
+                widget.setText(str(value))
+        elif ftype == _ff.FieldType.CHECKBOX:
+            widget.setChecked(bool(value))
+        elif ftype in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX):
+            index = widget.findText(str(value))
+            if index >= 0:
+                widget.setCurrentIndex(index)
+
+    def _clear_overlays(self, label):
+        for widget in list(self._widgets.keys()):
+            if widget.parent() is label:
+                self._radio_buttons.pop(widget, None)
+                self._widget_meta.pop(widget, None)
+                line_edit = getattr(widget, "lineEdit", lambda: None)()
+                if line_edit is not None:
+                    self._widget_meta.pop(line_edit, None)
+                widget.setParent(None)
+                widget.deleteLater()
+                self._widgets.pop(widget, None)
+        self._field_widgets = {}
+        for widget, field in self._widgets.items():
+            self._field_widgets.setdefault(field.name, []).append(widget)
+        # Never keep wrappers for widgets that were detached/deleted.
+        self._radio_buttons = {
+            rb: pair for rb, pair in self._radio_buttons.items() if rb in self._widgets
+        }
+        for name, group in list(self._radio_groups.items()):
+            if group.parent() is label:
+                del self._radio_groups[name]
+        if self._button_group is not None and self._button_group.parent() is label:
+            self._button_group = None
+
+    def _set_tab_order(self, page_fields):
+        widgets = []
+        for field in page_fields:
+            widgets.extend(self._field_widgets.get(field.name, []))
+        for a, b in zip(widgets, widgets[1:]):
+            QWidget.setTabOrder(a, b)
+
+    # ------------------------------------------------------------------
+    # Value handling
+    # ------------------------------------------------------------------
+
+    def current_value(self, field):
+        widgets = self._field_widgets.get(field.name)
+        if not widgets:
+            return field.value
+        widget = widgets[0]
+        ftype = field.field_type
+        if ftype == _ff.FieldType.CHECKBOX:
+            return widget.isChecked()
+        if ftype == _ff.FieldType.RADIO:
+            for rb, (fld, caption) in self._radio_buttons.items():
+                try:
+                    if fld.name == field.name and rb.isChecked():
+                        return caption
+                except RuntimeError:
+                    # A pending deleteLater can invalidate the wrapper.
+                    continue
+            return ""
+        if ftype in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX):
+            return widget.currentText()
+        if isinstance(widget, QTextEdit):
+            return widget.toPlainText()
+        return widget.text()
+
+    def _set_widget_value(self, field, value):
+        self._seeding += 1
+        try:
+            widgets = self._field_widgets.get(field.name)
+            if not widgets:
+                return
+            widget = widgets[0]
+            ftype = field.field_type
+            if ftype == _ff.FieldType.CHECKBOX:
+                widget.setChecked(bool(value))
+            elif ftype == _ff.FieldType.RADIO:
+                group = self._radio_groups.get(field.name)
+                if group is not None:
+                    group.setExclusive(False)  # allow clearing the whole group
+                try:
+                    for rb, (fld, caption) in self._radio_buttons.items():
+                        if fld.name == field.name:
+                            rb.setChecked(caption == value)
+                finally:
+                    if group is not None:
+                        group.setExclusive(True)
+            elif ftype in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX):
+                index = widget.findText(str(value))
+                widget.setCurrentIndex(index if index >= 0 else -1)
+            elif isinstance(widget, QTextEdit):
+                widget.setPlainText(str(value))
+            else:
+                widget.setText(str(value))
+        finally:
+            self._seeding -= 1
+
+    def clear_field(self, field):
+        if not field.is_editable():
+            return
+        empty = False if field.field_type == _ff.FieldType.CHECKBOX else ""
+        self._set_widget_value(field, empty)
+        self._mark_dirty(field)
+
+    def clear_form(self):
+        for field in self.editable_fields:
+            self.clear_field(field)
+
+    # ------------------------------------------------------------------
+    # Editing / focus signals
+    # ------------------------------------------------------------------
+
+    def on_edited(self, field):
+        if self._seeding:
+            return
+        self._mark_dirty(field)
+
+    def on_toggled(self, field, checked):
+        if self._seeding:
+            return
+        self._mark_dirty(field)
+        self._commit_native_value(field, bool(checked))
+
+    def on_radio(self, field, caption):
+        if self._seeding:
+            return
+        self._mark_dirty(field)
+        self._commit_native_value(field, str(caption))
+
+    def on_focus(self, field):
+        self._current_index = self._index_of(field)
+        self.window._on_form_focus(field)
+
+    def on_commit(self, field, text):
+        if field.detected_type and text:
+            ok, message = _ff.FormValidator.validate(field, text)
+            field.validation_message = "" if ok else message
+            self.window._on_form_validation(field, field.validation_message)
+        self.window._update_navigator_item(field)
+
+    def _mark_dirty(self, field):
+        self.dirty = True
+        self._dirty_names.add(field.name)
+        self.window._on_form_dirty(self.tab_id)
+        self._autosave_timer.start()
+
+    def _index_of(self, field):
+        for i, candidate in enumerate(self.editable_fields):
+            if candidate.name == field.name:
+                return i
+        return -1
+
+    # ------------------------------------------------------------------
+    # Navigation
+    # ------------------------------------------------------------------
+
+    def focus_next(self, forward: bool = True):
+        fields = self.editable_fields
+        if not fields:
+            return
+        count = len(fields)
+        index = self._current_index
+        index = -1 if index < 0 else index
+        self._current_index = (index + (1 if forward else -1)) % count
+        self.focus_field(fields[self._current_index])
+
+    def focus_field(self, field):
+        self.window._jump_to_page(field.page_index)
+        widgets = self._field_widgets.get(field.name)
+        if widgets:
+            widget = widgets[0]
+            widget.show()
+            widget.setFocus(Qt.OtherFocusReason)
+        self.window._ensure_field_visible(field)
+
+    # ------------------------------------------------------------------
+    # Context menu (type override, clear)
+    # ------------------------------------------------------------------
+
+    def _on_context_menu(self, widget, field, pos):
+        menu = QMenu(self.window)
+        if field.detected_type:
+            marker = " (inferred)" if field.is_inferred else ""
+            menu.addSection(f"Detected: {field.detected_type}{marker}")
+        type_menu = menu.addMenu("Set field type")
+        for label, ftype in [
+            ("Text", None),
+            ("Date", _ff.TYPE_DATE),
+            ("Phone", _ff.TYPE_PHONE),
+            ("ZIP / Postal code", _ff.TYPE_ZIP),
+            ("Email", _ff.TYPE_EMAIL),
+            ("Currency", _ff.TYPE_CURRENCY),
+            ("Number", _ff.TYPE_NUMERIC),
+        ]:
+            action = type_menu.addAction(label)
+            action.triggered.connect(lambda _c, t=ftype, f=field: self._apply_override(f, t))
+        if field.detected_type == _ff.TYPE_DATE and field.is_editable():
+            date_action = menu.addAction("Pick a date…")
+            date_action.triggered.connect(lambda _c, f=field: self._open_date_picker(f))
+        menu.addSeparator()
+        clear_action = menu.addAction("Clear field")
+        clear_action.triggered.connect(lambda: self.clear_field(field))
+        menu.exec(widget.mapToGlobal(pos))
+
+    def _apply_override(self, field, ftype):
+        field.detected_type = ftype
+        field.is_inferred = False
+        field.validation_message = ""
+        key = f"{field.page_index}:{field.name}"
+        if ftype:
+            self._user_overrides[key] = ftype
+        else:
+            self._user_overrides.pop(key, None)
+        self.window._on_form_validation(field, "Field type overridden." if ftype else "Field type cleared.")
+        self.window._update_navigator_item(field)
+        widgets = self._field_widgets.get(field.name)
+        if widgets:
+            widgets[0].setToolTip(self._tooltip_for(field))
+            self.on_commit(field, str(self.current_value(field)))
+
+    # ------------------------------------------------------------------
+    # Tooltips / status helpers
+    # ------------------------------------------------------------------
+
+    def _tooltip_for(self, field) -> str:
+        parts = []
+        if field.label and field.label != field.name:
+            parts.append(field.label)
+        parts.append(field.name)
+        if field.required:
+            parts.append("Required")
+        if field.detected_type:
+            parts.append(f"Type: {field.detected_type}{' (inferred)' if field.is_inferred else ''}")
+        if field.validation_message:
+            parts.append(field.validation_message)
+        return " • ".join(parts)
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    def save(self, doc, path) -> bool:
+        """Write dirty field values into the PDF and persist incrementally."""
+        if not self.dirty:
+            return True
+        for name in self._dirty_names:
+            field = self._by_name.get(name)
+            if field is None or not field.is_editable():
+                continue
+            try:
+                _ff.set_field_value(doc, field, self.current_value(field))
+            except Exception:  # nosec B112
+                continue
+        self._persist(doc, path)
+        self.dirty = False
+        self._dirty_names = set()
+        if self._state_store is not None:
+            self._state_store.clear(path)
+        return True
+
+    def save_as(self, doc, new_path):
+        doc.save(str(new_path), garbage=1, deflate=True)
+        self.dirty = False
+        self._dirty_names = set()
+        if self._state_store is not None:
+            self._state_store.clear(new_path)
+
+    @staticmethod
+    def _persist(doc, path):
+        try:
+            doc.save(str(path), incremental=True, encryption=0)
+        except Exception:
+            doc.save(str(path), garbage=1, deflate=True)
+
+    def _autosave_now(self):
+        if not self.dirty or self._state_store is None:
+            return
+        path = getattr(self.window, "current_path", None)
+        if not path:
+            return
+        values = {}
+        for field in self.fields:
+            if field.is_editable():
+                values[f"{field.page_index}:{field.name}"] = self.current_value(field)
+        self._state_store.save(path, values, dict(self._user_overrides))
+
+    def discard_autosave(self, path):
+        if self._state_store is not None:
+            self._state_store.clear(path)
+
+    def _apply_stored_state(self, path):
+        if self._state_store is None or not self._state_store.has_state(path):
+            return
+        data = self._state_store.load(path)
+        values = data.get("values", {})
+        overrides = data.get("overrides", {})
+        for field in self.fields:
+            key = f"{field.page_index}:{field.name}"
+            if overrides.get(key):
+                field.detected_type = overrides[key]
+                field.is_inferred = False
+                self._user_overrides[key] = overrides[key]
+            if key in values:
+                field.value = values[key]
+            elif field.name in values:
+                field.value = values[field.name]
+        # Restored state is unsaved form work → mark the tab dirty.
+        if values:
+            self.dirty = True
+
+    # ------------------------------------------------------------------
+    # Navigator / summary data
+    # ------------------------------------------------------------------
+
+    def field_status(self, field) -> str:
+        if not field.is_editable():
+            return "readonly"
+        value = self.current_value(field)
+        empty = value is None or value == "" or (isinstance(value, bool) and not value)
+        if field.validation_message:
+            return "invalid"
+        if field.required and empty:
+            return "required"
+        if not empty:
+            return "filled"
+        return "empty"
+
+    def _summary_value(self, field) -> str:
+        value = self.current_value(field)
+        if isinstance(value, bool):
+            return "✓" if value else ""
+        text = str(value or "")
+        return text if len(text) <= 40 else text[:37] + "…"
+
+    def navigator_rows(self):
+        rows = []
+        for field in self.fields:
+            rows.append(
+                {
+                    "page": field.page_index,
+                    "name": field.display_name(),
+                    "field_type": field.field_type,
+                    "status": self.field_status(field),
+                    "value": self._summary_value(field),
+                    "validation": field.validation_message,
+                }
+            )
+        return rows
+
+    def completion_summary(self):
+        counts = {"filled": 0, "empty": 0, "required": 0, "invalid": 0}
+        for field in self.fields:
+            status = self.field_status(field)
+            if status == "filled":
+                counts["filled"] += 1
+            elif status == "required":
+                counts["required"] += 1
+            elif status == "invalid":
+                counts["invalid"] += 1
+            elif status == "empty":
+                counts["empty"] += 1
+        return counts
+
+
+# ---------------------------------------------------------------------------
 # Main Window
 # ---------------------------------------------------------------------------
 
@@ -1312,14 +2637,16 @@ class PdfReaderWindow(QMainWindow):
         ("fit_width", "Ctrl+0"),
         ("close_tab", "Ctrl+W"),
         ("new_tab", "Ctrl+T"),
+        ("next_field", "Ctrl+Down"),
+        ("previous_field", "Ctrl+Up"),
     )
 
     def __init__(self, ipc_server: QLocalServer | None = None):
         _perf_start_t = _perf_start()
         super().__init__()
         self.setWindowTitle(self.APP_NAME)
-        self.resize(1100, 820)
-        self.setMinimumSize(720, 480)
+        self.resize(1240, 840)
+        self.setMinimumSize(900, 560)
 
         # ---- IPC server for single-instance tab routing ----
         self._ipc_server = ipc_server
@@ -1347,7 +2674,7 @@ class PdfReaderWindow(QMainWindow):
         # Enable drag-and-drop
         self.setAcceptDrops(True)
 
-        self.settings = QSettings("Sparsh Sam", "OpenReader")
+        self.settings = dev_isolation.settings()
 
         # ---- Render debounce timer ----
         self._render_timer = QTimer(self)
@@ -1367,6 +2694,9 @@ class PdfReaderWindow(QMainWindow):
         self.current_render_zoom = 1.0
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages: dict[int, list[fitz.Rect]] = {}
+        self._selection_drag_start_page: int | None = None
+        self._selection_cross_page = False
         self.ocr_text_pages = OrderedDict()
         self.ocr_warning_shown = False
 
@@ -1374,6 +2704,25 @@ class PdfReaderWindow(QMainWindow):
         self.tabs: dict[int, TabData] = {}
         self.tab_counter = 0
         self.current_tab_id: int | None = None
+
+        # ---- AcroForm controllers (Phase 2) ----
+        self._form_controllers: dict[int, _FormController] = {}
+        _app_data = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+        self._form_store = _ff.FormStateStore(base_dir=Path(_app_data))
+
+        # ---- Editing: Fill / Add Text / Sign / Image (v1.3.0) ----
+        self._edit_controllers: dict[int, edit_ui.EditController] = {}
+        self._edit_tool_buttons: dict[str, QToolButton] = {}
+        self._edit_tool: str | None = None
+        self._context_toolbar = None
+        self._ctx_updating = False
+        self._ctx_color_value = "#000000"
+        self._signed_warning_tabs: set[int] = set()
+        self._signature_store = sig_store.SignatureStore(
+            Path(_app_data) / "signatures"
+        )
+        self._form_menu = None
+        self._navigator_action = None
 
         # ---- Dark mode ----
         self._theme = self.settings.value("theme", self.THEME_AUTO, int)
@@ -1393,7 +2742,10 @@ class PdfReaderWindow(QMainWindow):
         self._update_nam.finished.connect(self._on_update_check_reply)
 
         self._log_update(f"app_launch: version={__version__}")
-        self._auto_update_check = self.settings.value(SETTINGS_AUTO_UPDATE_KEY, True, bool)
+        self._auto_update_check = bool(
+            dev_isolation.allow_update_checks()
+            and self.settings.value(SETTINGS_AUTO_UPDATE_KEY, True, bool)
+        )
         self._install_source = install_source.detect_install_source()
 
         self._build_ui()
@@ -1427,7 +2779,8 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        central = QWidget(self)
+        central = _DropWidget(self)
+        central.setAcceptDrops(True)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -1435,17 +2788,19 @@ class PdfReaderWindow(QMainWindow):
         # Tab strip
         tab_strip = QWidget()
         tab_strip.setObjectName("TabStrip")
+        self._tab_strip = tab_strip
         tab_strip_layout = QHBoxLayout(tab_strip)
         tab_strip_layout.setContentsMargins(0, 0, 0, 0)
         tab_strip_layout.setSpacing(0)
 
-        self.tab_bar = QTabBar()
+        self.tab_bar = _DropTabBar()
         self.tab_bar.setTabsClosable(False)
         self.tab_bar.setMovable(True)
         self.tab_bar.setExpanding(False)
         self.tab_bar.setDocumentMode(True)
         self.tab_bar.setDrawBase(False)
         self.tab_bar.setUsesScrollButtons(True)
+        self.tab_bar.setAcceptDrops(True)
         self.tab_bar.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.tab_bar.tabBarDoubleClicked.connect(self._on_tab_double_click)
         self.tab_bar.currentChanged.connect(self._on_tab_switch)
@@ -1469,7 +2824,8 @@ class PdfReaderWindow(QMainWindow):
 
 
         # Page content — quiet empty state
-        self.empty_state_widget = QWidget()
+        self.empty_state_widget = _DropWidget()
+        self.empty_state_widget.setAcceptDrops(True)
         empty_layout = QVBoxLayout(self.empty_state_widget)
         empty_layout.setAlignment(Qt.AlignCenter)
         empty_layout.setSpacing(16)
@@ -1511,15 +2867,21 @@ class PdfReaderWindow(QMainWindow):
         empty_layout.addLayout(open_btn_layout)
 
         self.page_label = PdfPageLabel()
+        self.page_label._drop_window = self
         self.page_label.setObjectName("PdfPage")
+        self.page_label.setAcceptDrops(True)
         self.page_label.setAlignment(Qt.AlignCenter)
-        self.page_label.selection_finished.connect(self.select_text_in_rect)
+        self.page_label.selection_drag.connect(self._on_page_selection_drag)
+        self.page_label.word_selected.connect(self._on_word_selected)
+        self.page_label.context_menu_requested.connect(self._on_page_context_menu)
         self.page_label.sticky_note_requested.connect(self._place_sticky_note)
 
-        self.scroll_area = QScrollArea()
+        self.scroll_area = _DropScrollArea()
         self.scroll_area.setWidget(self.empty_state_widget)
         self.scroll_area.setAlignment(Qt.AlignCenter)
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setAcceptDrops(True)
+        self.scroll_area.viewport().setAcceptDrops(True)
         self.scroll_area.viewport().setObjectName("DocumentViewport")
         self.scroll_area.viewport().installEventFilter(self)
         self.scroll_area.verticalScrollBar().valueChanged.connect(
@@ -1533,6 +2895,31 @@ class PdfReaderWindow(QMainWindow):
         # Stack for page_label vs empty_state
         self._content_stack = {None: self.empty_state_widget}
         self._current_content = None
+
+        self._build_navigator_dock()
+
+    def _build_navigator_dock(self):
+        """Right-hand dock listing form fields and their status."""
+        self.form_dock = QDockWidget("Form Navigator", self)
+        self.form_dock.setObjectName("formNavigatorDock")
+        self.form_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.form_tree = QTreeWidget()
+        self.form_tree.setHeaderLabels(["Field", "Status", "Value"])
+        self.form_tree.setColumnWidth(0, 170)
+        self.form_tree.setColumnWidth(1, 70)
+        self.form_tree.setRootIsDecorated(True)
+        self.form_tree.setUniformRowHeights(True)
+        self.form_tree.itemClicked.connect(self._on_navigator_item_clicked)
+        self.form_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.form_dock.setWidget(self.form_tree)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.form_dock)
+        self.form_dock.hide()
+
+        # Debounce navigator rebuilds (fires on every keystroke in a field).
+        self._navigator_rebuild_timer = QTimer(self)
+        self._navigator_rebuild_timer.setSingleShot(True)
+        self._navigator_rebuild_timer.setInterval(250)
+        self._navigator_rebuild_timer.timeout.connect(self._rebuild_navigator)
 
     def _build_actions(self):
         """Build the single, unified application toolbar.
@@ -1679,6 +3066,39 @@ class PdfReaderWindow(QMainWindow):
         ):
             toolbar.addWidget(annotation_button)
 
+        # ── Edit: Fill / Add Text / Sign / Image (v1.3.0) ──
+        toolbar.addSeparator()
+        self.fill_button = icon_button(
+            "fill", "Fill form fields", "Fill form fields"
+        )
+        self.fill_button.clicked.connect(self._focus_first_form_field)
+        self.text_button = icon_button(
+            "text", "Add text", "Add text", checkable=True
+        )
+        self.text_button.clicked.connect(
+            lambda checked: self._activate_edit_tool("text", checked)
+        )
+        self.sign_button = icon_button(
+            "signature", "Add signature", "Add signature", checkable=True
+        )
+        self.sign_button.clicked.connect(self._choose_signature)
+        self.image_button = icon_button(
+            "image", "Insert image", "Insert image", checkable=True
+        )
+        self.image_button.clicked.connect(self._choose_image)
+        self._edit_tool_buttons = {
+            "text": self.text_button,
+            "sign": self.sign_button,
+            "image": self.image_button,
+        }
+        for edit_button in (
+            self.fill_button,
+            self.text_button,
+            self.sign_button,
+            self.image_button,
+        ):
+            toolbar.addWidget(edit_button)
+
         # Keep search anchored to the right edge of the toolbar.
         spacer = QWidget(toolbar)
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -1751,6 +3171,7 @@ class PdfReaderWindow(QMainWindow):
         toolbar.addWidget(self.semantic_cb)
 
         self._refresh_toolbar_icons()
+        self._build_context_toolbar()
 
     def _refresh_toolbar_icons(self):
         """Re-render every toolbar icon for the active theme."""
@@ -1768,6 +3189,679 @@ class PdfReaderWindow(QMainWindow):
             )
         if getattr(self, "_empty_icon_label", None) is not None:
             self._empty_icon_label.setPixmap(_make_empty_state_icon(self._dark_mode))
+
+    # ------------------------------------------------------------------
+    # Editing: Fill / Add Text / Sign / Image (v1.3.0)
+    # ------------------------------------------------------------------
+
+    def _build_context_toolbar(self):
+        self.addToolBarBreak(Qt.TopToolBarArea)
+        bar = QToolBar("Context Toolbar", self)
+        bar.setObjectName("ContextToolbar")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setIconSize(QSize(16, 16))
+        self.addToolBar(Qt.TopToolBarArea, bar)
+        self.context_toolbar = bar
+        bar.hide()
+
+        self._ctx_font = QComboBox(bar)
+        self._ctx_font.setObjectName("CtxCombo")
+        for label, pdf_name in eo.TEXT_FONTS:
+            self._ctx_font.addItem(label, pdf_name)
+        self._ctx_font.setFixedWidth(150)
+        self._ctx_font.currentIndexChanged.connect(self._on_context_style_changed)
+
+        self._ctx_size = QSpinBox(bar)
+        self._ctx_size.setObjectName("CtxSpin")
+        self._ctx_size.setRange(6, 96)
+        self._ctx_size.setValue(14)
+        self._ctx_size.setFixedWidth(58)
+        self._ctx_size.valueChanged.connect(self._on_context_style_changed)
+
+        self._ctx_color = QToolButton(bar)
+        self._ctx_color.setObjectName("CtxButton")
+        self._ctx_color.setText("A")
+        self._ctx_color.setToolTip("Text color")
+        self._ctx_color.clicked.connect(self._choose_text_color)
+        self._update_color_button()
+
+        def toggle(label, tooltip, *, bold=False, italic=False, underline=False):
+            button = QToolButton(bar)
+            button.setObjectName("CtxButton")
+            button.setText(label)
+            button.setToolTip(tooltip)
+            button.setCheckable(True)
+            font = button.font()
+            font.setBold(bold)
+            font.setItalic(italic)
+            font.setUnderline(underline)
+            button.setFont(font)
+            button.clicked.connect(self._on_context_style_changed)
+            return button
+
+        self._ctx_bold = toggle("B", "Bold", bold=True)
+        self._ctx_italic = toggle("I", "Italic", italic=True)
+        self._ctx_underline = toggle("U", "Underline", underline=True)
+
+        self._ctx_align_group = QButtonGroup(self)
+        self._ctx_align_group.setExclusive(True)
+        self._ctx_align_left = toggle("L", "Align left")
+        self._ctx_align_center = toggle("C", "Align center")
+        self._ctx_align_right = toggle("R", "Align right")
+        for button in (
+            self._ctx_align_left,
+            self._ctx_align_center,
+            self._ctx_align_right,
+        ):
+            self._ctx_align_group.addButton(button)
+        self._ctx_align_left.setChecked(True)
+
+        self._ctx_rotate = QToolButton(bar)
+        self._ctx_rotate.setObjectName("CtxButton")
+        self._ctx_rotate.setText("Rotate 90°")
+        self._ctx_rotate.setToolTip("Rotate the selected object by 90 degrees")
+        self._ctx_rotate.clicked.connect(self._context_rotate)
+
+        self._ctx_duplicate = QToolButton(bar)
+        self._ctx_duplicate.setObjectName("CtxButton")
+        self._ctx_duplicate.setText("Duplicate")
+        self._ctx_duplicate.setToolTip("Duplicate the selected object")
+        self._ctx_duplicate.clicked.connect(self._context_duplicate)
+
+        self._ctx_delete = QToolButton(bar)
+        self._ctx_delete.setObjectName("CtxButton")
+        self._ctx_delete.setText("Delete")
+        self._ctx_delete.setToolTip("Delete the selected object")
+        self._ctx_delete.clicked.connect(self._context_delete)
+
+        self._ctx_done = QToolButton(bar)
+        self._ctx_done.setObjectName("CtxButton")
+        self._ctx_done.setText("Done")
+        self._ctx_done.setToolTip("Finish editing this text")
+        self._ctx_done.clicked.connect(self._context_done)
+
+        self._ctx_hint = QLabel("Select text or an object to format", bar)
+        self._ctx_hint.setObjectName("CtxLabel")
+        self._ctx_hint_action = bar.addWidget(self._ctx_hint)
+
+        self._ctx_text_actions = []
+        text_label = QLabel("Text", bar)
+        text_label.setObjectName("CtxLabel")
+        self._ctx_text_actions.append(bar.addWidget(text_label))
+        for widget in (
+            self._ctx_font,
+            self._ctx_size,
+            self._ctx_color,
+            self._ctx_bold,
+            self._ctx_italic,
+            self._ctx_underline,
+        ):
+            self._ctx_text_actions.append(bar.addWidget(widget))
+        self._ctx_text_actions.append(bar.addSeparator())
+        for widget in (
+            self._ctx_align_left,
+            self._ctx_align_center,
+            self._ctx_align_right,
+        ):
+            self._ctx_text_actions.append(bar.addWidget(widget))
+        bar.addSeparator()
+        for widget in (
+            self._ctx_rotate,
+            self._ctx_duplicate,
+            self._ctx_delete,
+        ):
+            bar.addWidget(widget)
+        self._ctx_done_action = bar.addWidget(self._ctx_done)
+        self._ctx_text_widgets = [
+            text_label,
+            self._ctx_font,
+            self._ctx_size,
+            self._ctx_color,
+            self._ctx_bold,
+            self._ctx_italic,
+            self._ctx_underline,
+            self._ctx_align_left,
+            self._ctx_align_center,
+            self._ctx_align_right,
+        ]
+        for control in (
+            self._ctx_font,
+            self._ctx_size,
+            self._ctx_color,
+            self._ctx_bold,
+            self._ctx_italic,
+            self._ctx_underline,
+            self._ctx_align_left,
+            self._ctx_align_center,
+            self._ctx_align_right,
+            self._ctx_rotate,
+            self._ctx_duplicate,
+            self._ctx_delete,
+            self._ctx_done,
+        ):
+            control.setFixedHeight(28)
+        bar.hide()
+
+    def _update_color_button(self):
+        self._ctx_color.setStyleSheet(
+            f"QToolButton#CtxButton {{ color: {self._ctx_color_value}; font-weight: 700; }}"
+        )
+
+    def _on_context_style_changed(self, *args):
+        if self._ctx_updating:
+            return
+        controller = self._edit_for_current()
+        obj = controller.selected_object() if controller else None
+        if obj is None or obj.kind != eo.TEXT_KIND:
+            return
+        align = (
+            "left"
+            if self._ctx_align_left.isChecked()
+            else "center"
+            if self._ctx_align_center.isChecked()
+            else "right"
+        )
+        style = eo.TextStyle(
+            font_family=self._ctx_font.currentData() or "Helvetica",
+            font_size=float(self._ctx_size.value()),
+            color=self._ctx_color_value,
+            bold=self._ctx_bold.isChecked(),
+            italic=self._ctx_italic.isChecked(),
+            underline=self._ctx_underline.isChecked(),
+            align=align,
+        )
+        controller.apply_style(style)
+
+    def _choose_text_color(self):
+        color = QColorDialog.getColor(
+            QColor(self._ctx_color_value), self, "Text Color"
+        )
+        if color.isValid():
+            self._ctx_color_value = color.name()
+            self._update_color_button()
+            self._on_context_style_changed()
+
+    def _context_rotate(self):
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller.rotate_selected(90)
+            self._on_edit_selection_changed(controller.selected_object())
+
+    def _context_duplicate(self):
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller.duplicate_selected()
+
+    def _context_delete(self):
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller.delete_selected()
+
+    def _context_done(self):
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller._finish_text_edit()
+
+    def _on_edit_selection_changed(self, obj):
+        if not getattr(self, "context_toolbar", None):
+            return
+        if obj is None:
+            # Reading is the default: no selection means no formatting chrome.
+            self.context_toolbar.hide()
+            return
+        controller = self._edit_for_current()
+        self._ctx_updating = True
+        try:
+            if getattr(self, "_ctx_hint_action", None) is not None:
+                self._ctx_hint_action.setVisible(False)
+            self._ctx_hint.setVisible(False)
+            for control in (
+                self._ctx_rotate,
+                self._ctx_duplicate,
+                self._ctx_delete,
+            ):
+                control.setEnabled(True)
+            is_text = obj.kind == eo.TEXT_KIND
+            for action in getattr(self, "_ctx_text_actions", []):
+                action.setVisible(is_text)
+            for widget in self._ctx_text_widgets:
+                widget.setVisible(is_text)
+            editing = bool(
+                is_text
+                and controller is not None
+                and getattr(controller, "_editor", None) is not None
+            )
+            if getattr(self, "_ctx_done_action", None) is not None:
+                self._ctx_done_action.setVisible(editing)
+            self._ctx_done.setVisible(editing)
+            if is_text:
+                style = obj.style.normalized()
+                index = self._ctx_font.findData(style.font_family)
+                self._ctx_font.setCurrentIndex(index if index >= 0 else 0)
+                self._ctx_size.setValue(int(round(style.font_size)))
+                self._ctx_color_value = style.color
+                self._update_color_button()
+                self._ctx_bold.setChecked(style.bold)
+                self._ctx_italic.setChecked(style.italic)
+                self._ctx_underline.setChecked(style.underline)
+                self._ctx_align_left.setChecked(style.align == "left")
+                self._ctx_align_center.setChecked(style.align == "center")
+                self._ctx_align_right.setChecked(style.align == "right")
+        finally:
+            self._ctx_updating = False
+        self.context_toolbar.show()
+
+    def _on_edit_tool_changed(self, tool):
+        for name, button in getattr(self, "_edit_tool_buttons", {}).items():
+            button.blockSignals(True)
+            button.setChecked(name == tool)
+            button.blockSignals(False)
+        self._edit_tool = tool
+        controller = self._edit_for_current()
+        self._on_edit_selection_changed(
+            controller.selected_object() if controller is not None else None
+        )
+
+    def _init_edit(self):
+        if self.current_tab_id is None or self.document is None or self.current_path is None:
+            return None
+        old = self._edit_controllers.pop(self.current_tab_id, None)
+        if old is not None:
+            old.detach_all()
+        tab_id = self.current_tab_id
+        controller = edit_ui.EditController(self, tab_id)
+        controller.selectionChanged.connect(self._on_edit_selection_changed)
+        controller.statusMessage.connect(
+            lambda message: self.statusBar().showMessage(message, 6000)
+        )
+        controller.dirtyChanged.connect(
+            lambda _dirty, tid=tab_id: self._on_edit_dirty(tid)
+        )
+        controller.toolChanged.connect(self._on_edit_tool_changed)
+        controller.load(self.document, self.current_path)
+        self._edit_controllers[self.current_tab_id] = controller
+        self._edit_tool = None
+        return controller
+
+    def _edit_for_current(self):
+        if self.current_tab_id is None:
+            return None
+        return self._edit_controllers.get(self.current_tab_id)
+
+    def _drop_edit_controller(self, tab_id):
+        controller = self._edit_controllers.pop(tab_id, None)
+        if controller is not None:
+            controller.detach_all()
+        if tab_id == self.current_tab_id:
+            self._edit_tool = None
+            self._on_edit_selection_changed(None)
+
+    def _on_edit_dirty(self, tab_id):
+        self._update_window_title_dirty()
+        self._refresh_tab_dirty(tab_id)
+
+    def _refresh_tab_dirty(self, tab_id):
+        form = self._form_controllers.get(tab_id)
+        edit = self._edit_controllers.get(tab_id)
+        dirty = bool(
+            (form is not None and form.dirty)
+            or (edit is not None and edit.is_dirty())
+        )
+        tab = self.tabs.get(tab_id)
+        if tab is None:
+            return
+        for index in range(self.tab_bar.count()):
+            if self.tab_bar.tabData(index) == tab_id:
+                self.tab_bar.setTabText(
+                    index, ("● " if dirty else "") + tab.name
+                )
+                break
+
+    def _document_dirty(self, tab_id) -> bool:
+        form = self._form_controllers.get(tab_id)
+        edit = self._edit_controllers.get(tab_id)
+        return bool(
+            (form is not None and form.dirty)
+            or (edit is not None and edit.is_dirty())
+        )
+
+    def _current_document_encrypted(self) -> bool:
+        tab = self.tabs.get(self.current_tab_id) if self.current_tab_id else None
+        return bool(getattr(tab, "encrypted", False))
+
+    def _focus_first_form_field(self):
+        form = self._form_for_current()
+        if form is not None:
+            self.form_dock.show()
+            self._rebuild_navigator()
+            if form.editable_fields:
+                form.focus_next(forward=True)
+                self.statusBar().showMessage(
+                    "Form fields are editable — click any field.", 6000
+                )
+                return
+        self.statusBar().showMessage(
+            "This document has no interactive form fields; use Add Text instead.",
+            6000,
+        )
+
+    def _activate_edit_tool(self, tool: str, checked: bool):
+        if not checked:
+            if self._edit_tool == tool:
+                self._deactivate_edit_tool()
+            return
+        controller = self._edit_for_current()
+        if controller is None or self.document is None:
+            self._uncheck_edit_tools()
+            return
+        if not eo.document_allows_editing(self.document):
+            self._uncheck_edit_tools()
+            self.statusBar().showMessage(
+                "This document is read-only or encrypted and cannot be edited.", 6000
+            )
+            return
+        if not self._confirm_edit_on_signed():
+            self._uncheck_edit_tools()
+            return
+        controller.set_tool(tool)
+        self._edit_tool = tool
+        if tool == "text":
+            self.statusBar().showMessage(
+                "Click on the page to add text. Escape to cancel.", 6000
+            )
+
+    def _uncheck_edit_tools(self):
+        for button in self._edit_tool_buttons.values():
+            button.blockSignals(True)
+            button.setChecked(False)
+            button.blockSignals(False)
+        self._edit_tool = None
+
+    def _deactivate_edit_tool(self):
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller.set_tool(None)
+        self._uncheck_edit_tools()
+        self._edit_tool = None
+        self._on_edit_selection_changed(None)
+
+    def _choose_signature(self):
+        controller = self._edit_for_current()
+        if controller is None or self.document is None:
+            self.sign_button.setChecked(False)
+            return
+        if not eo.document_allows_editing(self.document):
+            self.sign_button.setChecked(False)
+            self.statusBar().showMessage(
+                "This document cannot be edited.", 5000
+            )
+            return
+        if not self._confirm_edit_on_signed():
+            self.sign_button.setChecked(False)
+            return
+        dialog = edit_ui.SignatureDialog(self._signature_store, self)
+        if dialog.exec() and dialog.result_png:
+            controller.set_pending_image(
+                "signature", dialog.result_png, dialog.result_name
+            )
+            self._edit_tool = "sign"
+            self.statusBar().showMessage(
+                "Click on the page to place the signature. Escape to cancel.",
+                6000,
+            )
+        else:
+            self._uncheck_edit_tools()
+            controller.set_tool(None)
+
+    def _choose_image(self):
+        controller = self._edit_for_current()
+        if controller is None or self.document is None:
+            self.image_button.setChecked(False)
+            return
+        if not eo.document_allows_editing(self.document):
+            self.image_button.setChecked(False)
+            self.statusBar().showMessage("This document cannot be edited.", 5000)
+            return
+        if not self._confirm_edit_on_signed():
+            self.image_button.setChecked(False)
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Insert Image",
+            str(Path.home()),
+            "Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif)",
+        )
+        if not path:
+            self._uncheck_edit_tools()
+            return
+        image = QImage(path)
+        if image.isNull():
+            self.image_button.setChecked(False)
+            self.statusBar().showMessage("That image could not be read.", 5000)
+            return
+        image = image.convertToFormat(QImage.Format_RGBA8888)
+        buffer = QBuffer()
+        buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        png = bytes(buffer.data())
+        buffer.close()
+        controller.set_pending_image("image", png, Path(path).name)
+        self._edit_tool = "image"
+        self.statusBar().showMessage(
+            "Click on the page to place the image. Escape to cancel.", 6000
+        )
+
+    def _confirm_edit_on_signed(self) -> bool:
+        if self.document is None or not eo.document_has_signatures(self.document):
+            return True
+        if self.current_tab_id in self._signed_warning_tabs:
+            return True
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Digital Signature Detected",
+            "This PDF contains a digital signature.",
+            detail=(
+                "Editing it will invalidate the existing signature. "
+                "OpenReader uses visual electronic signatures only and does "
+                "not create certificate-based digital signatures."
+            ),
+            buttons=("Continue Editing", "Cancel"),
+            default="Cancel",
+            destructive={"Continue Editing"},
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "continue editing":
+            self._signed_warning_tabs.add(self.current_tab_id)
+            return True
+        return False
+
+    def _confirm_save_signed(self) -> bool:
+        if not self._document_dirty(self.current_tab_id):
+            return True
+        if self.document is None or not eo.document_has_signatures(self.document):
+            return True
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Signed Document",
+            "Saving changes to this signed document will invalidate its "
+            "existing digital signature.",
+            buttons=("Save Anyway", "Save As Copy…", "Cancel"),
+            default="Cancel",
+            destructive={"Save Anyway"},
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "save anyway":
+            return True
+        if answer == "save as copy…":
+            self._save_document_as()
+            return False
+        return False
+
+    def _edit_undo(self) -> bool:
+        controller = self._edit_for_current()
+        if controller is not None:
+            focus = QApplication.focusWidget()
+            if controller._editor is not None and focus is controller._editor:
+                controller._editor.undo()
+                return True
+            if controller.undo():
+                return True
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            focus.undo()
+            return True
+        return False
+
+    def _edit_redo(self) -> bool:
+        controller = self._edit_for_current()
+        if controller is not None:
+            focus = QApplication.focusWidget()
+            if controller._editor is not None and focus is controller._editor:
+                controller._editor.redo()
+                return True
+            if controller.redo():
+                return True
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            focus.redo()
+            return True
+        return False
+
+    def _edit_escape(self) -> bool:
+        controller = self._edit_for_current()
+        if controller is None:
+            return False
+        if controller._editor is not None:
+            controller._cancel_text_edit()
+            return True
+        if controller.tool is not None:
+            self._deactivate_edit_tool()
+            return True
+        if controller.selected_object() is not None:
+            controller.select(None)
+            controller.set_tool(None)
+            return True
+        return False
+
+    def _edit_delete_key(self) -> bool:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit, QSpinBox, QComboBox)):
+            return False
+        controller = self._edit_for_current()
+        if controller is not None and controller.selected_object() is not None:
+            controller.delete_selected()
+            return True
+        return False
+
+    def _edit_paste_shortcut(self) -> bool:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit)):
+            return False
+        controller = self._edit_for_current()
+        return bool(controller is not None and controller.paste())
+
+    def _page_index_for_label(self, obj):
+        if obj is self.page_label:
+            return self.current_page
+        labels = getattr(self, "_continuous_pages", [])
+        try:
+            return labels.index(obj)
+        except ValueError:
+            return None
+
+    def _export_flattened(self):
+        if self.document is None or self.current_path is None:
+            self.statusBar().showMessage("No document open", 3000)
+            return
+        controller = self._edit_for_current()
+        if controller is not None:
+            controller._finish_text_edit()
+        form = self._form_for_current()
+        if form is not None:
+            self._write_dirty_form_values(form)
+        if form is not None and any(f.password for f in form.fields):
+            answer = dialogs.show_message(
+                self,
+                "warning",
+                "Password Fields",
+                "This document contains password fields.",
+                detail=(
+                    "Their values will be masked and removed from the flattened "
+                    "copy so the export cannot reveal them. The original "
+                    "document is not changed."
+                ),
+                buttons=("Mask and Export", "Cancel"),
+                default="Cancel",
+                destructive={"Mask and Export"},
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
+            if answer != "mask and export":
+                return
+        default_name = f"{Path(self.current_path).stem}_flattened.pdf"
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Flattened PDF",
+            str(Path(self.current_path).with_name(default_name)),
+            "PDF files (*.pdf)",
+        )
+        if not target:
+            return
+        if not target.lower().endswith(".pdf"):
+            target += ".pdf"
+        try:
+            eo.export_flattened(self.document, target)
+            self.statusBar().showMessage(
+                f"Flattened copy saved as {Path(target).name}", 5000
+            )
+        except Exception as exc:
+            self._log_update(f"flatten_export_failed: {exc}")
+            dialogs.show_message(
+                self,
+                "error",
+                "Export Failed",
+                "The flattened copy could not be created. "
+                "The original document was not changed.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
+            self.statusBar().showMessage("Export failed", 6000)
+
+    def _save_tab(self, tab_id) -> bool:
+        tab = self.tabs.get(tab_id)
+        if tab is None or tab.document is None or not tab.path:
+            return False
+        form = self._form_controllers.get(tab_id)
+        edit = self._edit_controllers.get(tab_id)
+        try:
+            if form is not None and form.dirty:
+                for name in form._dirty_names:
+                    field = form._by_name.get(name)
+                    if field is None or not field.is_editable():
+                        continue
+                    try:
+                        _ff.set_field_value(
+                            tab.document, field, form.current_value(field)
+                        )
+                    except Exception:  # nosec B112
+                        continue
+            if edit is not None:
+                edit._finish_text_edit()
+            eo.save_document(tab.document, tab.path)
+            if edit is not None:
+                edit.mark_saved()
+            if form is not None:
+                form.dirty = False
+                form._dirty_names = set()
+                if getattr(form, "_state_store", None) is not None:
+                    form._state_store.clear(tab.path)
+            self._refresh_tab_dirty(tab_id)
+            self._update_window_title_dirty()
+            return True
+        except Exception as exc:
+            self.statusBar().showMessage(f"Save failed: {exc}", 6000)
+            return False
 
     @staticmethod
     def _menu_label(label: str, shortcut: str) -> str:
@@ -1787,6 +3881,8 @@ class PdfReaderWindow(QMainWindow):
             "fit_width": self._fit_width_shortcut,
             "close_tab": self._close_current_tab,
             "new_tab": self.new_tab,
+            "next_field": self._form_next_field,
+            "previous_field": self._form_previous_field,
         }
         for shortcut_id, sequence in self.REGISTERED_SHORTCUTS:
             shortcut = QShortcut(QKeySequence(sequence), self)
@@ -1795,6 +3891,28 @@ class PdfReaderWindow(QMainWindow):
             self._app_shortcuts.append(shortcut)
 
     def eventFilter(self, obj, event):
+        if event.type() in (QEvent.DragEnter, QEvent.DragMove):
+            if self._handle_drag_event(obj, event):
+                return True
+        elif event.type() == QEvent.Drop:
+            if self._handle_drop_event(obj, event):
+                return True
+
+        # Editing tools capture a click on a rendered page to place an object.
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            if self._edit_tool in ("text", "sign", "image"):
+                page_index = self._page_index_for_label(obj)
+                if page_index is not None:
+                    edit = self._edit_for_current()
+                    zoom = (
+                        self._continuous_layout_zoom
+                        if self._continuous_mode
+                        else self.current_render_zoom
+                    )
+                    if edit is not None and edit.handle_page_click(
+                        page_index, obj, event.position().toPoint(), zoom or 1.0
+                    ):
+                        return True
         # Ctrl + Mouse Wheel zoom on the scroll area viewport
         if (event.type() == QEvent.Wheel
                 and obj is self.scroll_area.viewport()
@@ -1821,9 +3939,26 @@ class PdfReaderWindow(QMainWindow):
             if key == Qt.Key_PageDown:
                 self.next_page()
                 return True
+            if key == Qt.Key_Escape:
+                return self._edit_escape()
+            if key in (Qt.Key_Delete, Qt.Key_Backspace):
+                return self._edit_delete_key()
+            return False
+        if modifiers == (Qt.ControlModifier | Qt.ShiftModifier):
+            if key == Qt.Key_Z:
+                return self._edit_redo()
             return False
         if modifiers != Qt.ControlModifier:
             return False
+
+        if key in (Qt.Key_Z, Qt.Key_Y):
+            return self._edit_undo() if key == Qt.Key_Z else self._edit_redo()
+        if key == Qt.Key_V:
+            focus = QApplication.focusWidget()
+            if isinstance(focus, (QLineEdit, QTextEdit)):
+                return False
+            controller = self._edit_for_current()
+            return bool(controller is not None and controller.paste())
 
         ctrl_handlers = {
             Qt.Key_O: self.open_pdf,
@@ -1858,6 +3993,14 @@ class PdfReaderWindow(QMainWindow):
         if isinstance(focus, QTextEdit) and focus.textCursor().hasSelection():
             focus.copy()
             return
+        if not isinstance(focus, (QLineEdit, QTextEdit)):
+            controller = self._edit_for_current()
+            if (
+                controller is not None
+                and controller.selected_object() is not None
+                and controller.copy_selected()
+            ):
+                return
         self.copy_selected_text()
 
     def _fit_width_shortcut(self):
@@ -1909,6 +4052,14 @@ class PdfReaderWindow(QMainWindow):
         file_save = QAction(self._menu_label("Save PDF", "Ctrl+S"), self)
         file_save.triggered.connect(self._save_document)
         file_menu.addAction(file_save)
+
+        file_save_as = QAction(self._menu_label("Save As…", "Ctrl+Shift+S"), self)
+        file_save_as.triggered.connect(self._save_document_as)
+        file_menu.addAction(file_save_as)
+
+        file_export = QAction("Export Flattened PDF…", self)
+        file_export.triggered.connect(self._export_flattened)
+        file_menu.addAction(file_export)
 
         file_menu.addSeparator()
 
@@ -2007,6 +4158,27 @@ class PdfReaderWindow(QMainWindow):
         tools_menu.addSeparator()
         tools_menu.addAction("Compare PDFs", self._open_compare_dialog)
         tools_menu.addAction("Library Search", self._open_library_dialog)
+
+        # ── Form (Phase 2 — PDF Form Intelligence) ──
+        form_menu = menubar.addMenu("Form")
+        self._form_menu = form_menu
+
+        self.navigator_action = QAction("Form Navigator", self, checkable=True)
+        self.navigator_action.triggered.connect(self._toggle_navigator)
+        form_menu.addAction(self.navigator_action)
+
+        form_menu.addSeparator()
+        form_menu.addAction(self._menu_label("Next Field", "Ctrl+Down"), self._form_next_field)
+        form_menu.addAction(self._menu_label("Previous Field", "Ctrl+Up"), self._form_previous_field)
+        form_menu.addSeparator()
+        form_menu.addAction("Clear Field", self._form_clear_field)
+        form_menu.addAction("Clear Form", self._form_clear_all)
+        form_menu.addSeparator()
+        form_menu.addAction("Review & Complete…", self._form_review_complete)
+        self._form_menu_actions = []
+        for action in form_menu.actions():
+            self._form_menu_actions.append(action)
+        self._update_form_menu_state()
 
         # ── Help ──
         help_menu = menubar.addMenu("Help")
@@ -2138,6 +4310,9 @@ class PdfReaderWindow(QMainWindow):
             label = entry.name
             if len(label) > 50:
                 label = label[:47] + "..."
+            # Mark documents that contain fillable AcroForm fields (Phase 2).
+            if self._is_recent_form_doc(p):
+                label = f"📝 {label}"
             action = self._recent_menu.addAction(label)
             action.setToolTip(str(entry))
             action.triggered.connect(lambda _=False, path=p: self._open_recent(path))
@@ -2185,6 +4360,7 @@ class PdfReaderWindow(QMainWindow):
             tab.current_render_zoom = self.current_render_zoom
             tab.selected_text = self.selected_text
             tab.selected_rects = self.selected_rects
+            tab.selection_pages = dict(self._selection_pages)
             tab.ocr_text_pages = self.ocr_text_pages
             tab.ocr_warning_shown = self.ocr_warning_shown
 
@@ -2202,11 +4378,17 @@ class PdfReaderWindow(QMainWindow):
         self.current_render_zoom = tab.current_render_zoom
         self.selected_text = tab.selected_text
         self.selected_rects = tab.selected_rects
+        self._selection_pages = dict(tab.selection_pages)
+        self._selection_cross_page = len(self._selection_pages) > 1
         self.ocr_text_pages = tab.ocr_text_pages
         self.ocr_warning_shown = tab.ocr_warning_shown
         self.current_tab_id = tab_id
 
         # The page controls belong to the document, so refresh them on switch.
+        # A tab whose document was closed (for example by an interrupted close
+        # flow) must not raise "document closed" and break Open/tab switching.
+        if self.document is not None and getattr(self.document, "is_closed", False):
+            self.document = None
         page_count = self.document.page_count if self.document is not None else 0
         self.page_spin.setMaximum(max(1, page_count))
         self.page_count_label.setText(f"/ {page_count}")
@@ -2220,14 +4402,29 @@ class PdfReaderWindow(QMainWindow):
         new_tab_id = self.tab_bar.tabData(index)
         if new_tab_id is None or new_tab_id == self.current_tab_id:
             return
+        old_edit = self._edit_for_current()
+        if old_edit is not None:
+            old_edit.detach_all()
         self._save_current_state()
         self._save_current_tab_controls()
         self._restore_state(new_tab_id)
         self._restore_current_tab_controls()
-        self.clear_text_selection(render=False)
+        if (
+            self.current_tab_id not in self._edit_controllers
+            and self.document is not None
+            and self.current_path is not None
+        ):
+            self._init_edit()
         self.statusBar().clearMessage()
-        self.render_page()
+        # Switch tabs without a stale frame from the previous document.
+        self._do_render()
         self._update_controls()
+        self._refresh_tab_dirty(new_tab_id)
+        # Refresh form-related chrome for the newly selected tab (Phase 2).
+        self._update_window_title_dirty()
+        self._update_form_menu_state()
+        self._navigator_rebuild_timer.start()
+        self._relayout_tabs()
 
     def _save_current_tab_controls(self):
         pass
@@ -2254,15 +4451,32 @@ class PdfReaderWindow(QMainWindow):
     def _sync_tab_strip(self):
         """Hide the tab bar while there are no documents open."""
         self.tab_bar.setVisible(self.tab_bar.count() > 0)
+        self._relayout_tabs()
+
+    def _relayout_tabs(self) -> None:
+        """Give the adaptive tab bar its available width."""
+        if not hasattr(self, "tab_bar"):
+            return
+        strip = getattr(self, "_tab_strip", None)
+        strip_width = strip.width() if strip is not None else self.width()
+        button = getattr(self, "new_tab_button", None)
+        reserve = (button.width() + 12) if button is not None else 40
+        available = max(0, strip_width - reserve)
+        self.tab_bar.setMaximumWidth(
+            available if available > 0 else 16777215
+        )
+        self.tab_bar.set_available_width(available)
 
     def _create_tab(self, tab_data: TabData) -> int:
         self._save_current_state()
-        tab_id = id(tab_data)
+        self.tab_counter += 1
+        tab_id = self.tab_counter
         self.tabs[tab_id] = tab_data
         self.tab_bar.blockSignals(True)
         try:
             idx = self.tab_bar.addTab(tab_data.name)
             self.tab_bar.setTabData(idx, tab_id)
+            self.tab_bar.setTabToolTip(idx, tab_data.name)
             self.tab_bar.setTabButton(idx, QTabBar.ButtonPosition.RightSide, self._create_tab_close_button(tab_id, tab_data.name))
             self.tab_bar.setCurrentIndex(idx)
         finally:
@@ -2305,23 +4519,31 @@ class PdfReaderWindow(QMainWindow):
     def _close_tab(self, tab_id: int):
         if tab_id not in self.tabs:
             return
+        # Warn before discarding unsaved form/edit work.
+        if not self._confirm_discard_form(tab_id):
+            return
+
         tab = self.tabs[tab_id]
         was_current = tab_id == self.current_tab_id
         if was_current:
             self._save_current_state()
-        fallback_id = None
-        if was_current:
-            remaining_ids = [candidate_id for candidate_id in self.tabs.keys() if candidate_id != tab_id]
-            if remaining_ids:
-                fallback_id = remaining_ids[-1]
+
+        closing_index = -1
+        for index in range(self.tab_bar.count()):
+            if self.tab_bar.tabData(index) == tab_id:
+                closing_index = index
+                break
+
+        # Detach controllers before closing the document they reference.
+        self._drop_form_controller(tab_id)
+        self._drop_edit_controller(tab_id)
         if tab.document is not None:
             tab.document.close()
+
         self.tab_bar.blockSignals(True)
         try:
-            for i in range(self.tab_bar.count()):
-                if self.tab_bar.tabData(i) == tab_id:
-                    self.tab_bar.removeTab(i)
-                    break
+            if closing_index >= 0:
+                self.tab_bar.removeTab(closing_index)
         finally:
             self.tab_bar.blockSignals(False)
         del self.tabs[tab_id]
@@ -2339,6 +4561,8 @@ class PdfReaderWindow(QMainWindow):
             self.current_result_index = -1
             self.selected_text = ""
             self.selected_rects = []
+            self._selection_pages = {}
+            self._selection_cross_page = False
             self.ocr_text_pages = OrderedDict()
             self.ocr_warning_shown = False
             self.setWindowTitle(self.APP_NAME)
@@ -2349,41 +4573,54 @@ class PdfReaderWindow(QMainWindow):
             self._update_controls()
             return
 
-        if was_current and fallback_id in self.tabs:
+        if was_current:
+            # Prefer the tab that took the closed tab's place, else the one
+            # before it.  Never reopen a document from disk: the fallback
+            # tab's in-memory document, undo history and authentication must
+            # survive closing a neighbour.
+            fallback_index = max(0, min(closing_index, self.tab_bar.count() - 1))
+            fallback_id = self.tab_bar.tabData(fallback_index)
+            if fallback_id not in self.tabs:
+                return
             self.tab_bar.blockSignals(True)
             try:
-                for i in range(self.tab_bar.count()):
-                    if self.tab_bar.tabData(i) == fallback_id:
-                        self.tab_bar.setCurrentIndex(i)
-                        break
+                self.tab_bar.setCurrentIndex(fallback_index)
             finally:
                 self.tab_bar.blockSignals(False)
             self._restore_state(fallback_id)
-            fallback_tab = self.tabs[fallback_id]
-            if fallback_tab.path and Path(fallback_tab.path).exists():
-                try:
-                    if fallback_tab.document is not None:
-                        fallback_tab.document.close()
-                    fallback_tab.document = self._safe_open_pdf(fallback_tab.path)
-                    self.document = fallback_tab.document
-                    self.current_path = fallback_tab.path
-                except Exception:  # nosec B110 — fallback: skip failed tab, continue restoring others
-                    pass
             self._restore_current_tab_controls()
-            self.clear_text_selection(render=False)
-            self.render_page()
+            # Paint the fallback immediately: a tab close must not leave the
+            # closed document's page visible during the debounce window.
+            self._do_render()
             self._update_controls()
+            self._update_window_title_dirty()
+            self._update_form_menu_state()
+            self._navigator_rebuild_timer.start()
+            self._relayout_tabs()
 
     def _close_all_tabs(self):
         tab_ids = list(self.tabs.keys())
+        for tab_id in tab_ids:
+            if not self._confirm_discard_form(tab_id):
+                return
+        for controller in getattr(self, "_form_controllers", {}).values():
+            controller.detach_all()
+        for controller in getattr(self, "_edit_controllers", {}).values():
+            controller.detach_all()
         for tid in tab_ids:
             if tid in self.tabs:
                 tab = self.tabs[tid]
                 if tab.document is not None:
                     tab.document.close()
         self.tabs.clear()
+        self._form_controllers.clear()
+        self._edit_controllers.clear()
+        self._edit_tool = None
+        if getattr(self, "context_toolbar", None):
+            self.context_toolbar.hide()
         self.tab_bar.clear()
         self._sync_tab_strip()
+        self._relayout_tabs()
         self.current_tab_id = None
         self.document = None
         self.current_path = None
@@ -2392,6 +4629,8 @@ class PdfReaderWindow(QMainWindow):
         self.current_result_index = -1
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages = {}
+        self._selection_cross_page = False
         self.ocr_text_pages = OrderedDict()
         self.ocr_warning_shown = False
         self.setWindowTitle(self.APP_NAME)
@@ -2404,73 +4643,6 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
     # PDF File Operations
     # ------------------------------------------------------------------
-
-    def _pick_file_qt_dialog(self, start_dir: str) -> str | None:
-        """Tier 1: Non-native Qt file dialog."""
-        self.statusBar().showMessage("Opening file picker...", 2000)
-        QApplication.processEvents()
-        try:
-            dlg = QFileDialog(self, "Open PDF", start_dir)
-            dlg.setFileMode(QFileDialog.ExistingFile)
-            dlg.setNameFilter("PDF Files (*.pdf)")
-            dlg.setOption(QFileDialog.DontUseNativeDialog, True)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
-                selected = dlg.selectedFiles()
-                if selected:
-                    return selected[0]
-            self._log_update("qt_dialog: no file selected (cancelled or empty)")
-        except Exception as exc:
-            self._log_update(f"qt_dialog: exception={exc}")
-        return None
-
-    def _pick_file_tkinter(self) -> str | None:
-        """Tier 2: Tkinter native file dialog (Windows-safe fallback)."""
-        self.statusBar().showMessage("Qt file picker unavailable; trying Windows fallback...", 3000)
-        QApplication.processEvents()
-        self._log_update("tkinter_fallback: attempting")
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            result = filedialog.askopenfilename(
-                title="Open PDF",
-                filetypes=[("PDF Files", "*.pdf")],
-            )
-            root.destroy()
-            if result:
-                self._log_update(f"tkinter_fallback: selected={result}")
-                return result
-            self._log_update("tkinter_fallback: cancelled")
-        except ImportError:
-            self._log_update("tkinter_fallback: tkinter not available")
-        except Exception as exc:
-            self._log_update(f"tkinter_fallback: exception={exc}")
-        return None
-
-    def _pick_file_manual_input(self) -> str | None:
-        """Tier 3: Manual path input dialog."""
-        self.statusBar().showMessage("File dialogs unavailable; enter path manually...", 3000)
-        QApplication.processEvents()
-        self._log_update("manual_input: attempting")
-        try:
-            path, ok = QInputDialog.getText(
-                self, "Open PDF", "Enter PDF file path:",
-            )
-            if ok and path:
-                path = path.strip().strip("\"'")
-                p = Path(path).expanduser()
-                if p.suffix.lower() == ".pdf" and p.exists():
-                    self._log_update(f"manual_input: path={p}")
-                    return str(p)
-                self._log_update(f"manual_input: invalid path={path}")
-                self.statusBar().showMessage(f"Invalid PDF path: {path}", 5000)
-            else:
-                self._log_update("manual_input: cancelled")
-        except Exception as exc:
-            self._log_update(f"manual_input: exception={exc}")
-        return None
 
     def open_pdf(self, file_name: str | None = None):
         """Primary open entry point — all open paths converge here.
@@ -2499,9 +4671,19 @@ class PdfReaderWindow(QMainWindow):
 
         # No path — show a single file picker dialog (no cascading fallbacks)
         start_dir = self.settings.value("lastFolder", str(Path.home()))
+        # Bring the app forward so a native picker cannot open behind another
+        # window (or behind an always-on-top utility).
+        self.raise_()
+        self.activateWindow()
+        QApplication.processEvents()
         self._open_in_progress = True
         try:
-            file_name = self._pick_file_qt_dialog(start_dir)
+            file_name, _selected_filter = QFileDialog.getOpenFileName(
+                self,
+                "Open PDF",
+                start_dir,
+                "PDF Files (*.pdf)",
+            )
         finally:
             self._open_in_progress = False
         if not file_name:
@@ -2529,6 +4711,12 @@ class PdfReaderWindow(QMainWindow):
         if self.current_tab_id is not None and self.current_tab_id in self.tabs:
             self.tabs[self.current_tab_id].document = document
             self.tabs[self.current_tab_id].path = file_name
+            try:
+                self.tabs[self.current_tab_id].encrypted = bool(
+                    document.needs_pass or document.is_encrypted
+                )
+            except Exception:
+                self.tabs[self.current_tab_id].encrypted = False
 
         self.document = document
         self.current_path = file_name
@@ -2565,6 +4753,11 @@ class PdfReaderWindow(QMainWindow):
                     break
 
         self.setWindowTitle(f"{self.APP_NAME} - {name}")
+
+        # Build AcroForm overlays (Phase 2) before the first render.
+        self._init_form()
+        self._init_edit()
+
         self.render_page()
         self._update_controls()
         self.statusBar().showMessage(f"Opened {name}", 5000)
@@ -2615,8 +4808,20 @@ class PdfReaderWindow(QMainWindow):
                 )
 
     def _show_error(self, title, public_message, exception):
-        detail = str(exception) if isinstance(exception, PdfSafetyError) else "The file could not be processed safely."
-        QMessageBox.critical(self, title, f"{public_message}\n\n{detail}")
+        detail = (
+            str(exception)
+            if isinstance(exception, PdfSafetyError)
+            else "The file could not be processed safely."
+        )
+        self._log_update(f"error_ui: {title}: {exception}")
+        dialogs.show_message(
+            self,
+            "error",
+            title,
+            public_message,
+            detail=detail,
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
 
     def close_document(self):
         if self.document is not None:
@@ -2635,15 +4840,15 @@ class PdfReaderWindow(QMainWindow):
     def _do_render(self):
         """Perform the actual page render (called by debounce timer)."""
         _t = _perf_start()
-        if self.document is None:
-            self._teardown_continuous_layout()
-            # Show empty state if not already
-            if self.scroll_area.widget() is not self.empty_state_widget:
-                self.scroll_area.takeWidget()
-                empty_parent = self.empty_state_widget.parent()
-                self.scroll_area.setWidget(self.empty_state_widget)
-                self.scroll_area.setWidgetResizable(True)
-            self._update_controls()
+        if self.document is None or getattr(self.document, "is_closed", False):
+            if self.document is None:
+                self._teardown_continuous_layout()
+                # Show empty state if not already
+                if self.scroll_area.widget() is not self.empty_state_widget:
+                    self.scroll_area.takeWidget()
+                    self.scroll_area.setWidget(self.empty_state_widget)
+                    self.scroll_area.setWidgetResizable(True)
+                self._update_controls()
             return
 
         # Switch to page label if showing empty state
@@ -2656,6 +4861,50 @@ class PdfReaderWindow(QMainWindow):
             self._render_single_page()
         _perf_end(_t, f"_do_render page={self.current_page} zoom={self.current_render_zoom:.2f}")
 
+    def _should_show_annots(self, page_index: int) -> bool:
+        """Keep native widget appearances visible for form pages.
+
+        PyMuPDF cannot skip only widget annotations, so a page with form
+        fields renders annotations even when the reader's annotation toggle is
+        off.  Pages without fields keep the toggle behaviour.
+        """
+        form = self._form_for_current()
+        if form is not None and any(f.page_index == page_index for f in form.fields):
+            return True
+        return bool(
+            hasattr(self, "show_annots_action")
+            and self.show_annots_action.isChecked()
+        )
+
+    def _page_pixmap(self, page_index: int, zoom: float, dpr: float):
+        """Build one rendered page with highlights, selection and form outlines."""
+        page = self.document.load_page(page_index)
+        render_zoom = zoom * dpr
+        self._validate_render_size(page, render_zoom)
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(render_zoom, render_zoom),
+            alpha=False,
+            annots=self._should_show_annots(page_index),
+        )
+        image = QImage(
+            pixmap.samples,
+            pixmap.width,
+            pixmap.height,
+            pixmap.stride,
+            QImage.Format_RGB888,
+        )
+        if page_index == self.current_page:
+            highlight_rects = self._active_highlight_rects()
+            if highlight_rects:
+                self._paint_highlights(image, page, highlight_rects, render_zoom)
+        selection = getattr(self, "_selection_pages", {}).get(page_index, [])
+        if selection:
+            self._paint_selection(image, page, selection, render_zoom)
+        self._paint_form_highlights(image, page, page_index, render_zoom)
+        qp = QPixmap.fromImage(image)
+        qp.setDevicePixelRatio(dpr)
+        return qp
+
     def _render_single_page(self):
         """Render a single page in the scroll area at display resolution."""
         if self._continuous_container is not None:
@@ -2664,28 +4913,10 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(self.current_page)
             zoom = self._effective_zoom(page)
             self.current_render_zoom = zoom
-            self._validate_render_size(page, zoom)
 
             # HiDPI-aware rendering: render at device pixel ratio for crisp output
             dpr = self.devicePixelRatioF() if hasattr(self, 'devicePixelRatioF') else 1.0
-            render_zoom = zoom * dpr
-            matrix = fitz.Matrix(render_zoom, render_zoom)
-            highlight_rects = self._active_highlight_rects()
-
-            show_annots = hasattr(self, "show_annots_action") and self.show_annots_action.isChecked()
-
-            pixmap = page.get_pixmap(matrix=matrix, alpha=False, annots=show_annots)
-            image = QImage(
-                pixmap.samples,
-                pixmap.width,
-                pixmap.height,
-                pixmap.stride,
-                QImage.Format_RGB888,
-            )
-            if highlight_rects:
-                self._paint_highlights(image, page, highlight_rects, render_zoom)
-            if self.selected_rects:
-                self._paint_selection(image, page, self.selected_rects, render_zoom)
+            qp = self._page_pixmap(self.current_page, zoom, dpr)
         except Exception as exc:
             self._show_error("Render Error", "Unable to render this page.", exc)
             return
@@ -2696,9 +4927,18 @@ class PdfReaderWindow(QMainWindow):
             self.scroll_area.setWidget(self.page_label)
             self.scroll_area.setWidgetResizable(False)
 
-        qp = QPixmap.fromImage(image)
-        qp.setDevicePixelRatio(dpr)
+        self.page_label.page_index = self.current_page
+        self.page_label.zoom = zoom
         self.page_label.setPixmap(qp)
+        # Drop overlay widgets left over from continuous mode, then attach
+        # this page's native form controls.
+        current_form = self._form_for_current()
+        if current_form is not None:
+            current_form.detach_all()
+        self._attach_form_overlays(self.page_label, self.current_page, zoom)
+        edit = self._edit_for_current()
+        if edit is not None:
+            edit.attach_page(self.page_label, self.current_page, zoom)
         self.page_label.adjustSize()
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(self.current_page + 1)
@@ -2763,8 +5003,9 @@ class PdfReaderWindow(QMainWindow):
         target_page = max(0, min(self.current_page, page_count - 1))
         self._teardown_continuous_layout()
 
-        container = QWidget()
+        container = _DropWidget()
         container.setObjectName("ContinuousDocument")
+        container.setAcceptDrops(True)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(
             self.CONTINUOUS_PAGE_MARGIN,
@@ -2780,9 +5021,16 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(page_index)
             width = max(1, int(round(page.rect.width * zoom)))
             height = max(1, int(round(page.rect.height * zoom)))
-            label = QLabel()
+            label = PdfPageLabel()
             label.setObjectName("ContinuousPage")
+            label.setAcceptDrops(True)
+            label._drop_window = self
             label.setAlignment(Qt.AlignCenter)
+            label.page_index = page_index
+            label.zoom = zoom
+            label.selection_drag.connect(self._on_page_selection_drag)
+            label.word_selected.connect(self._on_word_selected)
+            label.context_menu_requested.connect(self._on_page_context_menu)
             # +2 accounts for the 1 px border drawn by the stylesheet.
             label.setFixedSize(width + 2, height + 2)
             layout.addWidget(label, 0, Qt.AlignHCenter)
@@ -2807,6 +5055,12 @@ class PdfReaderWindow(QMainWindow):
     def _teardown_continuous_layout(self):
         self._continuous_render_timer.stop()
         self._pending_scroll_page = None
+        form = self._form_for_current()
+        if form is not None:
+            form.detach_all()
+        edit = self._edit_for_current()
+        if edit is not None:
+            edit.detach_all()
         # Clear the page list before detaching the widget so scroll events
         # raised by the swap are ignored.
         self._continuous_pages = []
@@ -2828,6 +5082,12 @@ class PdfReaderWindow(QMainWindow):
             self._release_pixmap(index)
 
     def _release_pixmap(self, page_index: int):
+        form = self._form_for_current()
+        if form is not None and 0 <= page_index < len(self._continuous_pages):
+            form.detach_page(self._continuous_pages[page_index])
+        edit = self._edit_for_current()
+        if edit is not None and 0 <= page_index < len(self._continuous_pages):
+            edit.detach_page(self._continuous_pages[page_index])
         if 0 <= page_index < len(self._continuous_pages):
             self._continuous_pages[page_index].clear()
         self._continuous_rendered.discard(page_index)
@@ -2885,46 +5145,62 @@ class PdfReaderWindow(QMainWindow):
         if page_index < 0 or page_index >= len(self._continuous_pages):
             return
         try:
-            page = self.document.load_page(page_index)
             dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
             layout_zoom = self._continuous_layout_zoom or self.current_render_zoom
-            render_zoom = layout_zoom * dpr
-            self._validate_render_size(page, render_zoom)
-            show_annots = (
-                hasattr(self, "show_annots_action")
-                and self.show_annots_action.isChecked()
-            )
-            pixmap = page.get_pixmap(
-                matrix=fitz.Matrix(render_zoom, render_zoom),
-                alpha=False,
-                annots=show_annots,
-            )
-            image = QImage(
-                pixmap.samples,
-                pixmap.width,
-                pixmap.height,
-                pixmap.stride,
-                QImage.Format_RGB888,
-            )
-            if page_index == self.current_page:
-                highlight_rects = self._active_highlight_rects()
-                if highlight_rects:
-                    self._paint_highlights(image, page, highlight_rects, render_zoom)
-            qp = QPixmap.fromImage(image)
-            qp.setDevicePixelRatio(dpr)
+            qp = self._page_pixmap(page_index, layout_zoom, dpr)
             self._continuous_pages[page_index].setPixmap(qp)
             self._continuous_rendered.add(page_index)
+            self._attach_form_overlays(
+                self._continuous_pages[page_index], page_index, layout_zoom
+            )
+            edit = self._edit_for_current()
+            if edit is not None:
+                edit.attach_page(
+                    self._continuous_pages[page_index], page_index, layout_zoom
+                )
         except Exception:
             # Leave the placeholder in place — one unrenderable page must not
             # take the rest of the document down with it.
             return  # nosec — unrenderable pages are skipped, not fatal
+
+    def _refresh_page_pixmap(self, page_index: int) -> None:
+        """Re-render one visible page without rebuilding its overlays.
+
+        Used after a native field value changes (checkbox/radio/focus-out) so
+        the PDF appearance updates without destroying focus or undo state.
+        """
+        if self.document is None or getattr(self.document, "is_closed", False):
+            return
+        try:
+            dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+            if self._continuous_mode:
+                if page_index < 0 or page_index >= len(self._continuous_pages):
+                    return
+                if page_index not in self._continuous_rendered:
+                    return
+                zoom = self._continuous_layout_zoom or self.current_render_zoom
+                self._continuous_pages[page_index].setPixmap(
+                    self._page_pixmap(page_index, zoom, dpr)
+                )
+            else:
+                if page_index != self.current_page:
+                    return
+                self.page_label.setPixmap(
+                    self._page_pixmap(page_index, self.current_render_zoom, dpr)
+                )
+        except Exception:
+            return
 
     # -- scroll position ---------------------------------------------------
 
     def _on_continuous_scrolled(self, value: int):
         if not self._continuous_mode:
             return
-        if self.document is None or not self._continuous_pages:
+        if (
+            self.document is None
+            or getattr(self.document, "is_closed", False)
+            or not self._continuous_pages
+        ):
             return
         if self._continuous_syncing_scroll or self._pending_scroll_page is not None:
             return
@@ -2955,6 +5231,9 @@ class PdfReaderWindow(QMainWindow):
 
     def _apply_pending_scroll(self):
         page_index = self._pending_scroll_page
+        if self.document is None or getattr(self.document, "is_closed", False):
+            self._pending_scroll_page = None
+            return
         if page_index is None or not self._continuous_pages:
             return
         if page_index >= len(self._continuous_pages):
@@ -2975,7 +5254,7 @@ class PdfReaderWindow(QMainWindow):
         self._update_page_controls()
 
     def _update_page_controls(self):
-        if self.document is None:
+        if self.document is None or getattr(self.document, "is_closed", False):
             return
         self.page_spin.blockSignals(True)
         self.page_spin.setValue(self.current_page + 1)
@@ -3031,34 +5310,213 @@ class PdfReaderWindow(QMainWindow):
             painter.drawRect(x, y, width, height)
         painter.end()
 
-    def select_text_in_rect(self, widget_rect):
-        if self.document is None or widget_rect.width() < 3 or widget_rect.height() < 3:
-            self.clear_text_selection()
-            return
+    def _label_for_page(self, page_index: int):
+        if self._continuous_mode:
+            if 0 <= page_index < len(self._continuous_pages):
+                return self._continuous_pages[page_index]
+            return None
+        if page_index == self.current_page:
+            return self.page_label
+        return None
 
-        page = self.document.load_page(self.current_page)
-        selection = self._widget_rect_to_page_rect(widget_rect, page)
-        words = self._words_in_rect(page, selection)
-        used_ocr = False
-        if not words:
-            words = self._ocr_words_in_rect(page, selection)
-            used_ocr = bool(words)
-        self.selected_text = self._text_from_words(words)
-        self.selected_rects = [fitz.Rect(word[:4]) for word in words]
-        if self.selected_text:
-            mode = "OCR text" if used_ocr else "text"
-            self.statusBar().showMessage(f"Selected {mode}. Press Ctrl+C or click Copy.", 5000)
-        else:
-            self.statusBar().showMessage("No selectable text found in that area", 4000)
+    def _zoom_for_page(self, page_index: int) -> float:
+        if self._continuous_mode:
+            return max(
+                self.MIN_ZOOM,
+                self._continuous_layout_zoom or self.current_render_zoom,
+            )
+        return max(self.MIN_ZOOM, self.current_render_zoom)
+
+    def _page_index_at_global(self, global_pos):
+        if not self._continuous_mode:
+            return self.current_page if self.page_label.rect().contains(
+                self.page_label.mapFromGlobal(global_pos)
+            ) else None
+        for index, label in enumerate(self._continuous_pages):
+            if label.rect().contains(label.mapFromGlobal(global_pos)):
+                return index
+        return None
+
+    def _widget_rect_to_page_rect(self, widget_rect, page, zoom=None, border=0):
+        zoom = max(self.MIN_ZOOM, zoom or self.current_render_zoom)
+        left = max(0, widget_rect.left() - border)
+        top = max(0, widget_rect.top() - border)
+        right = max(left, widget_rect.right() - border)
+        bottom = max(top, widget_rect.bottom() - border)
+        return fitz.Rect(
+            page.rect.x0 + left / zoom,
+            page.rect.y0 + top / zoom,
+            page.rect.x0 + right / zoom,
+            page.rect.y0 + bottom / zoom,
+        ).normalize()
+
+    def _on_page_selection_drag(self, start_page, start_global, current_global, phase):
+        if self.document is None:
+            return
+        if start_page < 0:
+            start_page = self.current_page
+        if phase == "start":
+            self._selection_drag_start_page = start_page
+            self.selected_text = ""
+            self.selected_rects = []
+            self._selection_pages = {}
+            self._selection_cross_page = False
+            return
+        if self._selection_drag_start_page is None:
+            return
+        if phase == "update":
+            return
+        end_page = self._page_index_at_global(current_global)
+        if end_page is None:
+            end_page = start_page
+        self._apply_selection_range(
+            self._selection_drag_start_page, start_global, end_page, current_global
+        )
+        self._selection_drag_start_page = None
         self.render_page()
 
-    def _widget_rect_to_page_rect(self, widget_rect, page):
-        zoom = max(self.MIN_ZOOM, self.current_render_zoom)
-        x0 = page.rect.x0 + widget_rect.left() / zoom
-        y0 = page.rect.y0 + widget_rect.top() / zoom
-        x1 = page.rect.x0 + widget_rect.right() / zoom
-        y1 = page.rect.y0 + widget_rect.bottom() / zoom
-        return fitz.Rect(x0, y0, x1, y1).normalize()
+    def _apply_selection_range(self, start_page, start_global, end_page, end_global):
+        if self.document is None:
+            return
+        if start_page > end_page:
+            start_page, end_page = end_page, start_page
+            start_global, end_global = end_global, start_global
+        selection_pages: dict[int, list[fitz.Rect]] = {}
+        texts: list[str] = []
+        for page_index in range(start_page, end_page + 1):
+            label = self._label_for_page(page_index)
+            if label is None:
+                continue
+            if start_page == end_page:
+                rect = QRect(
+                    label.mapFromGlobal(start_global),
+                    label.mapFromGlobal(end_global),
+                ).normalized()
+            elif page_index == start_page:
+                rect = QRect(
+                    label.mapFromGlobal(start_global),
+                    QPoint(label.width() - 2, label.height() - 2),
+                ).normalized()
+            elif page_index == end_page:
+                rect = QRect(
+                    QPoint(1, 1), label.mapFromGlobal(end_global)
+                ).normalized()
+            else:
+                rect = QRect(1, 1, label.width() - 2, label.height() - 2)
+            if rect.width() < 2 or rect.height() < 2:
+                continue
+            page = self.document.load_page(page_index)
+            border = 1 if self._continuous_mode else 0
+            pdf_rect = self._widget_rect_to_page_rect(
+                rect, page, self._zoom_for_page(page_index), border
+            )
+            words = self._words_in_rect(page, pdf_rect)
+            if not words:
+                words = self._ocr_words_in_rect(page, pdf_rect)
+            if not words:
+                continue
+            selection_pages[page_index] = [
+                fitz.Rect(word[:4]) for word in words
+            ]
+            texts.append(self._text_from_words(words))
+
+        self._selection_pages = selection_pages
+        self.selected_text = "\n".join(text for text in texts if text)
+        self._selection_cross_page = len(selection_pages) > 1
+        if len(selection_pages) == 1:
+            self.selected_rects = next(iter(selection_pages.values()))
+        else:
+            self.selected_rects = []
+        if self.selected_text:
+            if self._selection_cross_page:
+                self.statusBar().showMessage(
+                    f"Selected text across {len(selection_pages)} pages. "
+                    "Press Ctrl+C or right-click Copy.",
+                    5000,
+                )
+            else:
+                self.statusBar().showMessage(
+                    "Selected text. Press Ctrl+C or right-click Copy.", 5000
+                )
+        else:
+            self.statusBar().showMessage(
+                "No selectable text found in that area", 4000
+            )
+
+    def _on_word_selected(self, page_index, point):
+        if self.document is None:
+            return
+        if page_index < 0:
+            page_index = self.current_page
+        label = self._label_for_page(page_index)
+        if label is None:
+            return
+        page = self.document.load_page(page_index)
+        zoom = self._zoom_for_page(page_index)
+        border = 1 if self._continuous_mode else 0
+        pdf_point = fitz.Point(
+            page.rect.x0 + max(0, point.x() - border) / zoom,
+            page.rect.y0 + max(0, point.y() - border) / zoom,
+        )
+        word = next(
+            (
+                w for w in page.get_text("words")
+                if fitz.Rect(w[:4]).contains(pdf_point)
+            ),
+            None,
+        )
+        if word is None:
+            self.statusBar().showMessage("No word found at that position", 3000)
+            return
+        rect = fitz.Rect(word[:4])
+        self._selection_pages = {page_index: [rect]}
+        self._selection_cross_page = False
+        self.selected_text = str(word[4])
+        self.selected_rects = [rect]
+        self.statusBar().showMessage(
+            "Selected word. Press Ctrl+C or right-click Copy.", 4000
+        )
+        self.render_page()
+
+    def _on_page_context_menu(self, page_index, global_pos):
+        menu = QMenu(self)
+        copy_action = menu.addAction("Copy")
+        copy_action.setEnabled(bool(self.selected_text))
+        copy_action.triggered.connect(self.copy_selected_text)
+        menu.addSeparator()
+        select_all = menu.addAction("Select All")
+        select_all.triggered.connect(
+            lambda: self._select_all_on_page(
+                page_index if page_index >= 0 else self.current_page
+            )
+        )
+        menu.exec(global_pos)
+
+    def _select_all_on_page(self, page_index):
+        if self.document is None:
+            return
+        page = self.document.load_page(page_index)
+        words = page.get_text("words")
+        rects = [fitz.Rect(word[:4]) for word in words]
+        self._selection_pages = {page_index: rects} if rects else {}
+        self._selection_cross_page = False
+        self.selected_text = (
+            self._text_from_words(words) if words else page.get_text()
+        )
+        self.selected_rects = rects
+        self.statusBar().showMessage("Selected all text on this page.", 4000)
+        self.render_page()
+
+    def select_text_in_rect(self, widget_rect, page_index=None):
+        """Backward-compatible single-page selection entry point."""
+        page_index = self.current_page if page_index is None else page_index
+        label = self._label_for_page(page_index)
+        if label is None:
+            return
+        start = label.mapToGlobal(widget_rect.topLeft())
+        end = label.mapToGlobal(widget_rect.bottomRight())
+        self._apply_selection_range(page_index, start, page_index, end)
+        self.render_page()
 
     def _words_in_rect(self, page, selection):
         words = page.get_text("words")
@@ -3139,6 +5597,9 @@ class PdfReaderWindow(QMainWindow):
     def clear_text_selection(self, render=True):
         self.selected_text = ""
         self.selected_rects = []
+        self._selection_pages = {}
+        self._selection_drag_start_page = None
+        self._selection_cross_page = False
         self.page_label.clear_drag_selection()
         if render and self.document is not None:
             self.render_page()
@@ -3157,6 +5618,12 @@ class PdfReaderWindow(QMainWindow):
             self.render_page()
 
     def _toggle_auto_update_check(self, checked):
+        if not dev_isolation.allow_update_checks():
+            self._auto_update_check = False
+            self.statusBar().showMessage(
+                "Update checks are disabled in the development build.", 4000
+            )
+            return
         self._auto_update_check = checked
         self.settings.setValue(SETTINGS_AUTO_UPDATE_KEY, checked)
 
@@ -3263,14 +5730,22 @@ class PdfReaderWindow(QMainWindow):
         page = self.document.load_page(self.current_page)
         annots = list(page.annots())
         if not annots:
-            QMessageBox.information(self, "Annotations", "No annotations on this page.")
+            dialogs.show_message(
+                self, "info", "Annotations", "No annotations on this page.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
             return
-        reply = QMessageBox.question(
-            self, "Delete Annotations",
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Delete Annotations",
             f"Delete all {len(annots)} annotation(s) on this page?",
-            QMessageBox.Yes | QMessageBox.No,
+            buttons=("Delete", "Cancel"),
+            default="Cancel",
+            destructive={"Delete"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if reply != QMessageBox.Yes:
+        if answer != "delete":
             return
         for annot in annots:
             page.delete_annot(annot)
@@ -3288,14 +5763,23 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(page_index)
             total += len(list(page.annots()))
         if total == 0:
-            QMessageBox.information(self, "Annotations", "No annotations in this document.")
+            dialogs.show_message(
+                self, "info", "Annotations",
+                "No annotations in this document.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
             return
-        reply = QMessageBox.question(
-            self, "Delete Annotations",
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Delete Annotations",
             f"Delete all {total} annotation(s) in the entire document?",
-            QMessageBox.Yes | QMessageBox.No,
+            buttons=("Delete", "Cancel"),
+            default="Cancel",
+            destructive={"Delete"},
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        if reply != QMessageBox.Yes:
+        if answer != "delete":
             return
         # Now actually delete
         for page_index in range(self.document.page_count):
@@ -3323,16 +5807,470 @@ class PdfReaderWindow(QMainWindow):
             except Exception as exc:
                 self.statusBar().showMessage(f"Could not save annotations: {exc}", 5000)
 
-    def _save_document(self):
-        """Explicit full save via File > Save."""
+    def _save_document(self) -> bool:
+        """Explicit save via File > Save (form values, edits, annotations)."""
         if self.current_path is None or self.document is None:
             self.statusBar().showMessage("No document open", 3000)
+            return False
+        edit = self._edit_for_current()
+        if edit is not None:
+            edit._finish_text_edit()
+        if not self._confirm_save_signed():
+            return False
+        form = self._form_for_current()
+        try:
+            if form is not None and form.dirty:
+                self._write_dirty_form_values(form)
+            eo.save_document(self.document, self.current_path)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Save failed: {exc}", 6000)
+            return False
+        if edit is not None:
+            edit.mark_saved()
+        if form is not None:
+            form.dirty = False
+            form._dirty_names = set()
+            if getattr(form, "_state_store", None) is not None:
+                form._state_store.clear(self.current_path)
+        self._update_window_title_dirty()
+        self._refresh_tab_dirty(self.current_tab_id)
+        self._update_navigator_item_for_tab(self.current_tab_id)
+        self.statusBar().showMessage("Document saved", 3000)
+        return True
+
+    def _save_document_as(self) -> bool:
+        """Save As — atomic full save to a new path, updating the tab."""
+        if self.document is None or self.current_path is None:
+            self.statusBar().showMessage("No document open", 3000)
+            return False
+        edit = self._edit_for_current()
+        if edit is not None:
+            edit._finish_text_edit()
+        default_name = f"{Path(self.current_path).stem}_completed.pdf"
+        new_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save As",
+            str(Path(self.current_path).with_name(default_name)),
+            "PDF files (*.pdf)",
+        )
+        if not new_path:
+            return False
+        if not new_path.lower().endswith(".pdf"):
+            new_path += ".pdf"
+        form = self._form_for_current()
+        try:
+            if form is not None:
+                self._write_dirty_form_values(form)
+            eo.save_document(self.document, new_path)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Save As failed: {exc}", 6000)
+            return False
+        if edit is not None:
+            edit.mark_saved()
+            edit.path = new_path
+        if form is not None:
+            form.dirty = False
+            form._dirty_names = set()
+            if getattr(form, "_state_store", None) is not None:
+                form._state_store.clear(new_path)
+        self.current_path = new_path
+        if self.current_tab_id in self.tabs:
+            self.tabs[self.current_tab_id].path = new_path
+            self.tabs[self.current_tab_id].name = Path(new_path).name
+        self._add_recent_file(new_path)
+        self._update_window_title_dirty()
+        self._refresh_tab_dirty(self.current_tab_id)
+        self.statusBar().showMessage(f"Saved as {Path(new_path).name}", 4000)
+        return True
+
+    def _write_dirty_form_values(self, form):
+        for name in form._dirty_names:
+            field = form._by_name.get(name)
+            if field is None or not field.is_editable():
+                continue
+            try:
+                _ff.set_field_value(self.document, field, form.current_value(field))
+            except Exception:  # nosec B112
+                continue
+
+    # ------------------------------------------------------------------
+    # AcroForm — Phase 2 (v1.3.0 / 1.3.1 / 1.3.2)
+    # ------------------------------------------------------------------
+
+    def _init_form(self):
+        """Build the FormController for the current tab if the doc has fields."""
+        if self.current_tab_id is None or self.document is None or self.current_path is None:
+            return None
+        controllers = getattr(self, "_form_controllers", {})
+        stale = controllers.pop(self.current_tab_id, None)
+        if stale is not None:
+            stale.detach_all()
+        controller = _FormController(self, self.current_tab_id)
+        controller.load(self.document, self.current_path)
+        controller.readonly = not eo.document_allows_editing(
+            self.document, encrypted=self._current_document_encrypted()
+        )
+        controllers[self.current_tab_id] = controller
+        count = len(controller.fields)
+        if controller.readonly and count:
+            self.statusBar().showMessage(
+                "This document is read-only; form fields are displayed but cannot be edited.",
+                7000,
+            )
+        if count and _ff.has_form_fields(self.document):
+            self._mark_recent_form_doc(self.current_path)
+            self.statusBar().showMessage(
+                f"Form detected — {len(controller.editable_fields)} fillable field(s). "
+                "Click a field to complete it.",
+                7000,
+            )
+        self._rebuild_navigator()
+        self._update_form_menu_state()
+        return controller
+
+    def _form_for_current(self):
+        if self.current_tab_id is None:
+            return None
+        return getattr(self, "_form_controllers", {}).get(self.current_tab_id)
+
+    def _drop_form_controller(self, tab_id):
+        controller = getattr(self, "_form_controllers", {}).pop(tab_id, None)
+        if controller is not None:
+            controller.detach_all()
+
+    def _on_form_dirty(self, tab_id):
+        self._update_window_title_dirty()
+        self._update_form_menu_state()
+        self._update_navigator_item_for_tab(tab_id)
+        self._refresh_tab_dirty(tab_id)
+
+    def _update_window_title_dirty(self):
+        if self.current_path:
+            base = f"{self.APP_NAME} - {Path(self.current_path).name}"
+        else:
+            base = self.APP_NAME
+        form = self._form_for_current()
+        edit = self._edit_for_current()
+        dirty = bool(
+            (form is not None and form.dirty)
+            or (edit is not None and edit.is_dirty())
+        )
+        self.setWindowTitle(("● " if dirty else "") + base)
+
+    def _on_form_focus(self, field):
+        if field.validation_message:
+            self.statusBar().showMessage(field.validation_message, 6000)
+        else:
+            hint = field.display_name()
+            if field.detected_type:
+                hint += f" ({field.detected_type}{' inferred' if field.is_inferred else ''})"
+            if field.required:
+                hint += " [Required]"
+            self.statusBar().showMessage(hint, 6000)
+        self._select_navigator_field(field)
+
+    def _on_form_validation(self, field, message):
+        if message:
+            self.statusBar().showMessage(message, 6000)
+
+    # -- highlight painting ------------------------------------------------
+
+    def _paint_form_highlights(self, image, page, page_index, zoom):
+        form = self._form_for_current()
+        if form is None or not form.fields:
+            return
+        painter = QPainter(image)
+        try:
+            for field in form.fields:
+                if field.page_index != page_index:
+                    continue
+                self._paint_field_highlight(painter, field, page, zoom)
+        finally:
+            painter.end()
+
+    def _paint_field_highlight(self, painter, field, page, zoom):
+        """Outline-only affordance; the document's fill is never covered."""
+        form = self._form_for_current()
+        status = form.field_status(field) if form is not None else ""
+        required_empty = bool(
+            field.required and field.is_editable() and status in ("required", "invalid")
+        )
+        color, style, width = ui_theme.field_outline(
+            bool(getattr(self, "_dark_mode", False)),
+            required_empty=required_empty,
+            readonly=not field.is_editable(),
+            hover=False,
+        )
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(color, width, style))
+
+        if field.field_type == _ff.FieldType.RADIO:
+            for opt in field.option_rects:
+                x = int((opt[0] - page.rect.x0) * zoom)
+                y = int((opt[1] - page.rect.y0) * zoom)
+                w = int((opt[2] - opt[0]) * zoom)
+                h = int((opt[3] - opt[1]) * zoom)
+                if w > 0 and h > 0:
+                    painter.drawRect(x, y, w, h)
+            return
+
+        rx = field.rect
+        x = int((rx[0] - page.rect.x0) * zoom)
+        y = int((rx[1] - page.rect.y0) * zoom)
+        w = int((rx[2] - rx[0]) * zoom)
+        h = int((rx[3] - rx[1]) * zoom)
+        if w > 0 and h > 0:
+            painter.drawRect(x, y, w, h)
+
+    def _attach_form_overlays(self, label, page_index, zoom):
+        form = self._form_for_current()
+        if form is None:
             return
         try:
-            self.document.save(self.current_path, garbage=1, deflate=True)
-            self.statusBar().showMessage("Document saved", 3000)
-        except Exception as exc:
-            self.statusBar().showMessage(f"Save failed: {exc}", 5000)
+            page = self.document.load_page(page_index)
+        except Exception:
+            return
+        form.attach_page(label, page_index, zoom, page.rect)
+
+    # -- field navigation -------------------------------------------------
+
+    def _form_next_field(self):
+        form = self._form_for_current()
+        if form is not None:
+            form.focus_next(forward=True)
+
+    def _form_previous_field(self):
+        form = self._form_for_current()
+        if form is not None:
+            form.focus_next(forward=False)
+
+    def _jump_to_page(self, page_index):
+        if self.document is None:
+            return
+        target = max(0, min(page_index, self.document.page_count - 1))
+        if target != self.current_page:
+            self.current_page = target
+            self.clear_text_selection(render=False)
+            self._sync_search_result_to_page()
+            self.render_page()
+        else:
+            self.render_page()  # re-attach overlays for this page window
+
+    def _ensure_field_visible(self, field):
+        controller = self._form_for_current()
+        if controller is None:
+            return
+        widgets = controller._field_widgets.get(field.name)
+        if widgets:
+            self.scroll_area.ensureWidgetVisible(widgets[0], 40, 40)
+
+    # -- Form Navigator ----------------------------------------------------
+
+    def _toggle_navigator(self, checked=None):
+        if self.navigator_action.isChecked():
+            self.form_dock.show()
+            self._rebuild_navigator()
+        else:
+            self.form_dock.hide()
+
+    def _rebuild_navigator(self):
+        if not hasattr(self, "form_tree"):
+            return
+        form = self._form_for_current()
+        self.form_tree.clear()
+        if form is None or not form.fields:
+            self.form_dock.hide()
+            if self.navigator_action.isChecked():
+                self.navigator_action.setChecked(False)
+            return
+        pages: dict = {}
+        for row in form.navigator_rows():
+            pages.setdefault(row["page"], []).append(row)
+        for page_index in sorted(pages):
+            page_item = QTreeWidgetItem(self.form_tree)
+            page_item.setText(0, f"Page {page_index + 1}")
+            page_item.setData(0, Qt.UserRole, None)
+            for row in pages[page_index]:
+                item = QTreeWidgetItem(page_item)
+                item.setText(0, row["name"])
+                item.setText(1, row["status"].capitalize())
+                item.setText(2, row["value"])
+                item.setData(0, Qt.UserRole, {"page": page_index, "name": row["name"]})
+                if row["validation"]:
+                    item.setToolTip(0, f"{row['name']}\n{row['validation']}")
+                status = row["status"]
+                dark = bool(getattr(self, "_dark_mode", False))
+                if status == "required":
+                    color = ui_theme.semantic("warning_ink", dark)
+                elif status == "invalid":
+                    color = ui_theme.semantic("error_ink", dark)
+                elif status == "filled":
+                    color = ui_theme.semantic("success_ink", dark)
+                else:
+                    color = ui_theme.semantic("text_muted", dark)
+                item.setForeground(0, QColor(color))
+            page_item.setExpanded(True)
+        self.form_tree.expandAll()
+
+    def _update_navigator_item_for_tab(self, tab_id):
+        if tab_id == self.current_tab_id:
+            self._navigator_rebuild_timer.start()
+
+    def _update_navigator_item(self, field):
+        self._navigator_rebuild_timer.start()
+
+    def _select_navigator_field(self, field):
+        if not hasattr(self, "form_tree"):
+            return
+        root = self.form_tree.invisibleRootItem()
+        for i in range(root.childCount()):
+            page_item = root.child(i)
+            for j in range(page_item.childCount()):
+                item = page_item.child(j)
+                if item.data(0, Qt.UserRole) == {"page": field.page_index, "name": field.name}:
+                    self.form_tree.setCurrentItem(item)
+                    self.form_tree.scrollToItem(item)
+                    return
+
+    def _on_navigator_item_clicked(self, item, _column):
+        data = item.data(0, Qt.UserRole)
+        if not data:
+            return
+        form = self._form_for_current()
+        if form is None:
+            return
+        for field in form.fields:
+            if field.page_index == data["page"] and field.name == data["name"]:
+                form.focus_field(field)
+                break
+
+    # -- completion workflow ------------------------------------------------
+
+    def _form_clear_field(self):
+        form = self._form_for_current()
+        if form is None or not form.fields:
+            self.statusBar().showMessage("No form fields open", 3000)
+            return
+        editable = form.editable_fields
+        if 0 <= form._current_index < len(editable):
+            form.clear_field(editable[form._current_index])
+            self._update_navigator_item_for_tab(self.current_tab_id)
+        else:
+            self.statusBar().showMessage("Focus a field first, then clear it", 3000)
+
+    def _form_clear_all(self):
+        form = self._form_for_current()
+        if form is None or not form.fields:
+            self.statusBar().showMessage("No form fields open", 3000)
+            return
+        answer = dialogs.show_message(
+            self,
+            "warning",
+            "Clear Form",
+            "Clear all fillable fields? Read-only fields are kept.",
+            buttons=("Clear", "Cancel"),
+            default="Cancel",
+            destructive={"Clear"},
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "clear":
+            form.clear_form()
+            self._update_navigator_item_for_tab(self.current_tab_id)
+            self.statusBar().showMessage("Form cleared", 3000)
+
+    def _form_review_complete(self):
+        form = self._form_for_current()
+        if form is None or not form.fields:
+            self.statusBar().showMessage("No form fields open", 3000)
+            return
+        counts = form.completion_summary()
+        problems = [row for row in form.navigator_rows() if row["status"] in ("required", "invalid")]
+        lines = [
+            f"Fields filled:      {counts['filled']}",
+            f"Fields empty:       {counts['empty']}",
+            f"Required missing:   {counts['required']}",
+            f"Invalid values:     {counts['invalid']}",
+        ]
+        if problems:
+            lines.append("")
+            lines.append("Needs attention:")
+            for row in problems[:10]:
+                tag = "required" if row["status"] == "required" else "invalid"
+                lines.append(f"  • {tag} — {row['name']} (page {row['page'] + 1})")
+            if len(problems) > 10:
+                lines.append(f"  … and {len(problems) - 10} more")
+        answer = dialogs.show_message(
+            self,
+            "info",
+            "Review & Complete",
+            "Form completion summary",
+            detail="\n".join(lines),
+            buttons=("Save Form", "Close"),
+            default="Save Form",
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "save form":
+            self._save_document()
+
+    # -- close warning ------------------------------------------------------
+
+    def _confirm_discard_form(self, tab_id) -> bool:
+        """If the tab has unsaved form or edit changes, ask. True to proceed."""
+        form = getattr(self, "_form_controllers", {}).get(tab_id)
+        edit = getattr(self, "_edit_controllers", {}).get(tab_id)
+        form_dirty = form is not None and form.dirty
+        edit_dirty = edit is not None and edit.is_dirty()
+        if not form_dirty and not edit_dirty:
+            return True
+        tab = self.tabs.get(tab_id)
+        answer = dialogs.question_save_discard_cancel(
+            self,
+            "Unsaved Changes",
+            "This document has unsaved changes. Save before closing?",
+            dark=bool(getattr(self, "_dark_mode", False)),
+        )
+        if answer == "save":
+            return self._save_tab(tab_id)
+        if answer == "discard":
+            path = (
+                tab.path
+                if tab is not None and tab.path
+                else getattr(self, "current_path", None)
+            )
+            if (
+                path
+                and form is not None
+                and getattr(form, "_state_store", None) is not None
+            ):
+                form._state_store.clear(path)
+            return True
+        return False
+
+    # -- recent-file form markers --------------------------------------------
+
+    def _mark_recent_form_doc(self, path):
+        try:
+            current = set(self.settings.value("formDocs", [], list))
+            current.add(str(Path(path).resolve()))
+            self.settings.setValue("formDocs", list(current))
+        except Exception:  # nosec B110
+            pass
+
+    def _is_recent_form_doc(self, path) -> bool:
+        try:
+            return str(Path(path).resolve()) in set(self.settings.value("formDocs", [], list))
+        except Exception:
+            return False
+
+    def _update_form_menu_state(self):
+        if not self._form_menu:
+            return
+        form = self._form_for_current()
+        has_form = form is not None and bool(form.fields)
+        for action in self._form_menu_actions:
+            if action is self.navigator_action:
+                continue  # navigator toggle always available
+            action.setEnabled(has_form)
 
     # ------------------------------------------------------------------
     # Navigation
@@ -3756,7 +6694,10 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _update_controls(self):
-        has_document = self.document is not None
+        has_document = bool(
+            self.document is not None
+            and not getattr(self.document, "is_closed", False)
+        )
         can_go_previous = has_document and self.current_page > 0
         can_go_next = has_document and self.current_page < self.document.page_count - 1
         has_matches = bool(self.search_results)
@@ -3779,12 +6720,37 @@ class PdfReaderWindow(QMainWindow):
         self.search_prev_button.setEnabled(has_document and has_matches)
         self.search_next_button.setEnabled(has_document and has_matches)
         self.semantic_cb.setEnabled(has_document and HAS_LIB_MODULES)
+        can_edit = bool(
+            has_document
+            and self.document is not None
+            and eo.document_allows_editing(
+                self.document, encrypted=self._current_document_encrypted()
+            )
+        )
+        for edit_button in (
+            getattr(self, "fill_button", None),
+            getattr(self, "text_button", None),
+            getattr(self, "sign_button", None),
+            getattr(self, "image_button", None),
+        ):
+            if edit_button is not None:
+                edit_button.setEnabled(can_edit)
         if hasattr(self, "zoom_label"):
             if has_document:
                 self.zoom_label.setText(f"{int(round(self.current_render_zoom * 100))}%")
             else:
                 self.zoom_label.setText("—")
             self.zoom_label.setEnabled(has_document)
+        if getattr(self, "context_toolbar", None) is not None:
+            if has_document:
+                controller = self._edit_for_current()
+                self._on_edit_selection_changed(
+                    controller.selected_object()
+                    if controller is not None
+                    else None
+                )
+            else:
+                self.context_toolbar.hide()
 
     # ------------------------------------------------------------------
     # Events
@@ -3792,6 +6758,7 @@ class PdfReaderWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._relayout_tabs()
         if self.fit_to_window and self.document is not None:
             self._render_timer.start()  # Debounced re-render
 
@@ -3962,6 +6929,8 @@ class PdfReaderWindow(QMainWindow):
 
     def check_for_updates_silent(self):
         """Silent update check — no user-visible feedback unless update is found."""
+        if not dev_isolation.allow_update_checks():
+            return
         if self._is_store():
             # Updates are managed by the Microsoft Store; don't hit GitHub.
             return
@@ -3992,22 +6961,92 @@ class PdfReaderWindow(QMainWindow):
     # Drag and drop support
     # ------------------------------------------------------------------
 
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+    def _is_drop_target(self, obj) -> bool:
+        """Only the main window and its descendants accept external drops.
+
+        Windows may deliver OLE drag events to a native QWindow rather than a
+        QWidget.  Resolve the widget under the cursor in that case.
+        """
+        if obj is self:
+            return True
+        if getattr(obj, "_drop_window", None) is self:
+            return True
+        if isinstance(obj, QWidget):
+            return obj.window() is self or self.isAncestorOf(obj)
+        under_cursor = QApplication.widgetAt(QCursor.pos())
+        if under_cursor is not None:
+            return under_cursor is self or self.isAncestorOf(under_cursor)
+        return QApplication.activeWindow() is self
+
+    @staticmethod
+    def _pdf_paths_from_mime(mime) -> list[str]:
+        if mime is None or not mime.hasUrls():
+            return []
+        paths = []
+        for url in mime.urls():
+            path = url.toLocalFile()
+            if path and path.lower().endswith(".pdf"):
+                paths.append(path)
+        return paths
+
+    def _handle_drag_event(self, obj, event) -> bool:
+        if event.type() == QEvent.DragEnter:
+            under_cursor = QApplication.widgetAt(QCursor.pos())
+            self._log_update(
+                "drag_enter: target=%s under_cursor=%s modal=%s"
+                % (
+                    type(obj).__name__,
+                    type(under_cursor).__name__ if under_cursor is not None else "None",
+                    type(QApplication.activeModalWidget()).__name__
+                    if QApplication.activeModalWidget() is not None
+                    else "None",
+                )
+            )
+        if not self._is_drop_target(obj):
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            # Accept the drag so the drop is delivered; the drop handler
+            # filters PDFs and gives feedback for unsupported files.
             event.acceptProposedAction()
+            return True
+        return False
+
+    def _handle_drop_event(self, obj, event) -> bool:
+        if not self._is_drop_target(obj):
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        paths = self._pdf_paths_from_mime(event.mimeData())
+        self._log_update(
+            "drop: target=%s paths=%s" % (type(obj).__name__, paths)
+        )
+        if paths:
+            event.acceptProposedAction()
+            for path in paths:
+                self.open_pdf(path)
+            return True
+        if event.mimeData() is not None and event.mimeData().hasUrls():
+            self.statusBar().showMessage(
+                "Only PDF files can be opened by drag and drop.", 4000
+            )
+            event.acceptProposedAction()
+            return True
+        return False
+
+    def dragEnterEvent(self, event):
+        if not self._handle_drag_event(self, event):
+            super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if not self._handle_drag_event(self, event):
+            super().dragMoveEvent(event)
 
     def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            if path.lower().endswith(".pdf"):
-                self.open_pdf(path)
-                event.acceptProposedAction()
-                return
-        event.ignore()
+        if not self._handle_drop_event(self, event):
+            event.ignore()
 
     # ------------------------------------------------------------------
     # IPC — Single-instance tab routing
@@ -4052,9 +7091,7 @@ class PdfReaderWindow(QMainWindow):
 
     @staticmethod
     def _updater_temp_dir():
-        temp_dir = Path(tempfile.gettempdir()) / "PDFReader-Updates"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        return temp_dir
+        return dev_isolation.log_dir()
 
     @classmethod
     def _updater_log_path(cls):
@@ -4276,6 +7313,16 @@ class PdfReaderWindow(QMainWindow):
             msg.setCheckBox(cb)
             msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             msg.setDefaultButton(QMessageBox.Yes)
+            msg.setStyleSheet(
+                ui_theme.dialog_qss(bool(getattr(self, "_dark_mode", False)))
+            )
+            for button in msg.buttons():
+                button.setProperty(
+                    "role",
+                    "primary" if button.text() == "Yes" else "secondary",
+                )
+                button.style().unpolish(button)
+                button.style().polish(button)
             reply = msg.exec()
             if cb.isChecked():
                 self._session_dont_ask = True
@@ -4302,6 +7349,13 @@ class PdfReaderWindow(QMainWindow):
         self.settings.setValue("autoRestore", checked)
 
     def closeEvent(self, event):
+        # A debounced render must not fire after the docs are closed below.
+        self._render_timer.stop()
+        # Warn before discarding unsaved form work (Phase 2).
+        for tab_id in list(self.tabs.keys()):
+            if not self._confirm_discard_form(tab_id):
+                event.ignore()
+                return
         try:
             self._save_current_state()
         except Exception:
@@ -4315,6 +7369,17 @@ class PdfReaderWindow(QMainWindow):
             self.settings.setValue("session", session)
         except Exception:
             pass  # best-effort session save  # nosec B110
+        # Flush form autosaves + detach overlays before closing docs.
+        for tab_id, controller in getattr(self, "_form_controllers", {}).items():
+            try:
+                controller.detach_all()
+            except Exception:  # nosec B110
+                pass
+        for controller in getattr(self, "_edit_controllers", {}).values():
+            try:
+                controller.detach_all()
+            except Exception:  # nosec B110
+                pass
         # Close docs
         for tab_id, tab in self.tabs.items():
             if tab.document is not None:
@@ -4323,6 +7388,9 @@ class PdfReaderWindow(QMainWindow):
                 except Exception:
                     pass  # best-effort document close  # nosec B110
         self.tabs.clear()
+        self._form_controllers.clear()
+        self._edit_controllers.clear()
+        self._edit_tool = None
         super().closeEvent(event)
 
     # ------------------------------------------------------------------
@@ -4359,11 +7427,13 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _open_settings_dialog(self):
-        dlg = _SettingsDialog(self)
+        dlg = _SettingsDialog(self, dark=bool(getattr(self, "_dark_mode", False)))
         dlg.exec()
 
     def _maybe_prompt_default_app(self):
         """First-launch prompt to set OpenReader as the default PDF reader."""
+        if not dev_isolation.allow_default_reader_prompt():
+            return
         if not win_default_apps.is_windows():
             return
         if self.settings.value(SETTINGS_DEFAULT_DONT_ASK_KEY, False, bool):
@@ -4374,23 +7444,24 @@ class PdfReaderWindow(QMainWindow):
         if is_default:
             return
 
-        box = QMessageBox(self)
-        box.setWindowTitle("Default PDF Reader")
-        box.setText(
-            "OpenReader isn't your default PDF reader.\n\n"
-            "Set it as the default to open PDFs from File Explorer with "
-            "OpenReader?"
+        answer = dialogs.show_message(
+            self,
+            "info",
+            "Default PDF Reader",
+            "OpenReader isn't your default PDF reader.",
+            detail=(
+                "Set it as the default to open PDFs from File Explorer with "
+                "OpenReader?"
+            ),
+            buttons=("Set as Default", "Maybe Later", "Do Not Ask Again"),
+            default="Maybe Later",
+            dark=bool(getattr(self, "_dark_mode", False)),
         )
-        set_btn = box.addButton("Set as Default", QMessageBox.AcceptRole)
-        _ = box.addButton("Maybe Later", QMessageBox.RejectRole)
-        dont_ask_btn = box.addButton("Do Not Ask Again", QMessageBox.DestructiveRole)
-        box.exec()
-
-        clicked = box.clickedButton()
-        if clicked == set_btn:
+        if answer == "set as default":
             self.settings.setValue(SETTINGS_DEFAULT_PROMPT_KEY, True)
-            win_default_apps.open_default_apps_settings()
-        elif clicked == dont_ask_btn:
+            if dev_isolation.allow_file_associations():
+                win_default_apps.open_default_apps_settings()
+        elif answer == "do not ask again":
             self.settings.setValue(SETTINGS_DEFAULT_PROMPT_KEY, True)
             self.settings.setValue(SETTINGS_DEFAULT_DONT_ASK_KEY, True)
         # "Maybe Later" — no-op; re-prompts on the next launch.
@@ -4492,8 +7563,9 @@ class PdfReaderWindow(QMainWindow):
 class _SettingsDialog(QDialog):
     """Application settings — Default Apps (Updates section added in v1.2.7)."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, dark: bool = False):
         super().__init__(parent)
+        self._dark = dark
         self.setWindowTitle("Settings")
         self.resize(520, 340)
 
@@ -4523,7 +7595,9 @@ class _SettingsDialog(QDialog):
         self.recovery_label = QLabel()
         self.recovery_label.setTextFormat(Qt.RichText)
         self.recovery_label.setWordWrap(True)
-        self.recovery_label.setStyleSheet("color: #b04040;")
+        self.recovery_label.setStyleSheet(
+            f"color: {ui_theme.semantic('warning_ink', dark)};"
+        )
         files_layout.addWidget(self.recovery_label)
 
         layout.addWidget(files_group)
@@ -4544,6 +7618,16 @@ class _SettingsDialog(QDialog):
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     def _refresh(self):
+        if dev_isolation.is_dev():
+            self.default_label.setText(
+                "<b>Development build</b><br>"
+                "Default-reader prompts and file-association changes are "
+                "disabled so the installed application is never touched."
+            )
+            self.set_default_button.setText("Disabled in DEV")
+            self.set_default_button.setEnabled(False)
+            self.recovery_label.hide()
+            return
         if not win_default_apps.is_windows():
             self.default_label.setText(
                 "<b>Default PDF handling</b> is only configurable on Windows."
@@ -4592,12 +7676,21 @@ class _SettingsDialog(QDialog):
             self.recovery_label.show()
 
     def _open_default_apps(self):
-        if not win_default_apps.open_default_apps_settings():
-            QMessageBox.warning(
+        if not dev_isolation.allow_file_associations():
+            QMessageBox.information(
                 self,
+                "Development Build",
+                "File-association changes are disabled in the development build.",
+            )
+            return
+        if not win_default_apps.open_default_apps_settings():
+            dialogs.show_message(
+                self,
+                "warning",
                 "Default Apps",
-                "Couldn't open the Windows Default Apps page. "
-                "Open it manually: Settings → Apps → Default apps.",
+                "Couldn't open the Windows Default Apps page.",
+                detail="Open it manually: Settings → Apps → Default apps.",
+                dark=self._dark,
             )
 
 
@@ -4820,7 +7913,15 @@ class _LibraryDialog(QDialog):
                 self.parent_window.statusBar().showMessage("No PDFs found in that folder", 5000)
         except Exception as exc:
             progress.close()
-            QMessageBox.critical(self, "Index Error", f"Could not index folder:\n\n{exc}")
+            self._log_update(f"index_error: {exc}")
+            dialogs.show_message(
+                self,
+                "error",
+                "Index Error",
+                "Could not index that folder.",
+                detail="The folder may be unreadable or contain unsupported files.",
+                dark=bool(getattr(self, "_dark_mode", False)),
+            )
 
     def _do_search(self):
         query = self.search_input.text().strip()
@@ -5059,6 +8160,25 @@ def _try_send_to_existing_instance(file_paths: list[str]) -> bool:
 
 
 def main():
+    try:
+        dev_isolation.enforce()
+    except dev_isolation.DevIsolationError as exc:
+        message = f"OpenReader isolation error: {exc}"
+        try:
+            root = os.environ.get(dev_isolation.DEV_ENV)
+            if root:
+                log_path = Path(root) / "logs" / "isolation-error.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(message + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        print(message, file=sys.stderr)
+        raise SystemExit(2)
+
+    global IPC_SERVER_NAME
+    IPC_SERVER_NAME = dev_isolation.ipc_name()
+    PdfReaderWindow.APP_NAME = dev_isolation.app_name()
+
     app = QApplication(sys.argv)
     app.setApplicationName(PdfReaderWindow.APP_NAME)
     app.setOrganizationName("Sparsh Sam")

@@ -4,7 +4,7 @@ The MSIX package cannot be produced or signed locally: production signing uses
 the Microsoft Store identity (no self-procured code-signing certificate), and
 the Windows SDK `MakeAppx.exe`/Store signing pipeline runs in Partner Center.
 This checklist covers the Store-specific validation that must happen **after**
-the `v1.2.8` MSIX is submitted and signed by the Store.
+the `v1.3.0` MSIX is submitted and signed by the Store.
 
 Frozen identity (do not alter):
 | Field | Value |
@@ -16,7 +16,7 @@ Frozen identity (do not alter):
 
 ## On a clean Windows machine, after Store install
 
-- [ ] Install from the Microsoft Store; app launches and reports **v1.2.8** (Help → About).
+- [ ] Install from the Microsoft Store; app launches and reports **v1.3.0** (Help → About).
 - [ ] `Get-AppxPackage` shows the package with the frozen identity and PFN.
 - [ ] The process runs with a package identity — install-source detection
       reports the Store channel (no GitHub request on launch; Help → Check for
@@ -40,6 +40,22 @@ Frozen identity (do not alter):
       is genuinely missing.
 - [ ] First-launch prompt: **Set as default** opens Default Apps; **Do not ask
       again** persists across launches.
+
+### Fill, Edit & Sign (v1.3.0)
+- [ ] Open an interactive form; every field shows one value, inactive fields
+      look native, and focused editors are readable in both themes.
+- [ ] Fill text, multiline, checkbox, radio, combo, listbox, required,
+      read-only, password and comb fields; save, reopen and flatten.
+- [ ] Add text, insert an image, draw/type/import a visual signature; save,
+      reopen and verify the objects remain editable.
+- [ ] Select and copy text in continuous and single-page modes, including a
+      cross-page drag and double-click.
+- [ ] Open several documents; tabs size adaptively, close to an adjacent tab,
+      and preserve the other tabs' unsaved state.
+- [ ] Flatten a document with a password field: the value is masked, the
+      flattened file contains no plaintext, and the original is unchanged.
+- [ ] Confirm the About dialog reports **v1.3.0**, MSIX identity is unchanged,
+      and the package contains no DEV/test markers or synthetic fixtures.
 
 ### Continuous reading & toolbar (v1.2.8)
 - [ ] Open a 50+ page PDF; scroll from page 1 to the final page and back

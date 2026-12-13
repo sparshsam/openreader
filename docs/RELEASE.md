@@ -57,8 +57,8 @@ no separate code-signing certificate is needed.
 4. Create and push an **annotated** semantic version tag:
 
    ```bash
-   git tag -a v1.2.8 -m "OpenReader v1.2.8"
-   git push origin v1.2.8
+   git tag -a v1.3.0 -m "OpenReader v1.3.0"
+   git push origin v1.3.0
    ```
 
 5. Pushing the tag runs `.github/workflows/release.yml` in **build-only** mode. The workflow builds and uploads Windows (MSIX + Setup.exe + ZIP), macOS Apple Silicon, and macOS Intel packages as workflow artifacts; it does **not** create the GitHub Release.
