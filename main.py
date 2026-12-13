@@ -4056,7 +4056,6 @@ class PdfReaderWindow(QMainWindow):
             and self.current_path is not None
         ):
             self._init_edit()
-        self.clear_text_selection(render=False)
         self.statusBar().clearMessage()
         self.render_page()
         self._update_controls()
@@ -4094,7 +4093,8 @@ class PdfReaderWindow(QMainWindow):
 
     def _create_tab(self, tab_data: TabData) -> int:
         self._save_current_state()
-        tab_id = id(tab_data)
+        self.tab_counter += 1
+        tab_id = self.tab_counter
         self.tabs[tab_id] = tab_data
         self.tab_bar.blockSignals(True)
         try:
@@ -4142,28 +4142,31 @@ class PdfReaderWindow(QMainWindow):
     def _close_tab(self, tab_id: int):
         if tab_id not in self.tabs:
             return
-        # Warn before discarding unsaved form work (Phase 2).
+        # Warn before discarding unsaved form/edit work.
         if not self._confirm_discard_form(tab_id):
             return
+
         tab = self.tabs[tab_id]
         was_current = tab_id == self.current_tab_id
         if was_current:
             self._save_current_state()
-        fallback_id = None
-        if was_current:
-            remaining_ids = [candidate_id for candidate_id in self.tabs.keys() if candidate_id != tab_id]
-            if remaining_ids:
-                fallback_id = remaining_ids[-1]
-        if tab.document is not None:
-            tab.document.close()
+
+        closing_index = -1
+        for index in range(self.tab_bar.count()):
+            if self.tab_bar.tabData(index) == tab_id:
+                closing_index = index
+                break
+
+        # Detach controllers before closing the document they reference.
         self._drop_form_controller(tab_id)
         self._drop_edit_controller(tab_id)
+        if tab.document is not None:
+            tab.document.close()
+
         self.tab_bar.blockSignals(True)
         try:
-            for i in range(self.tab_bar.count()):
-                if self.tab_bar.tabData(i) == tab_id:
-                    self.tab_bar.removeTab(i)
-                    break
+            if closing_index >= 0:
+                self.tab_bar.removeTab(closing_index)
         finally:
             self.tab_bar.blockSignals(False)
         del self.tabs[tab_id]
@@ -4193,30 +4196,27 @@ class PdfReaderWindow(QMainWindow):
             self._update_controls()
             return
 
-        if was_current and fallback_id in self.tabs:
+        if was_current:
+            # Prefer the tab that took the closed tab's place, else the one
+            # before it.  Never reopen a document from disk: the fallback
+            # tab's in-memory document, undo history and authentication must
+            # survive closing a neighbour.
+            fallback_index = max(0, min(closing_index, self.tab_bar.count() - 1))
+            fallback_id = self.tab_bar.tabData(fallback_index)
+            if fallback_id not in self.tabs:
+                return
             self.tab_bar.blockSignals(True)
             try:
-                for i in range(self.tab_bar.count()):
-                    if self.tab_bar.tabData(i) == fallback_id:
-                        self.tab_bar.setCurrentIndex(i)
-                        break
+                self.tab_bar.setCurrentIndex(fallback_index)
             finally:
                 self.tab_bar.blockSignals(False)
             self._restore_state(fallback_id)
-            fallback_tab = self.tabs[fallback_id]
-            if fallback_tab.path and Path(fallback_tab.path).exists():
-                try:
-                    if fallback_tab.document is not None:
-                        fallback_tab.document.close()
-                    fallback_tab.document = self._safe_open_pdf(fallback_tab.path)
-                    self.document = fallback_tab.document
-                    self.current_path = fallback_tab.path
-                except Exception:  # nosec B110 — fallback: skip failed tab, continue restoring others
-                    pass
             self._restore_current_tab_controls()
-            self.clear_text_selection(render=False)
             self.render_page()
             self._update_controls()
+            self._update_window_title_dirty()
+            self._update_form_menu_state()
+            self._navigator_rebuild_timer.start()
 
     def _close_all_tabs(self):
         tab_ids = list(self.tabs.keys())
