@@ -270,8 +270,23 @@ def _widget_has_appearance(doc, widget) -> bool:
         return True
     try:
         kind, value = doc.xref_get_key(widget.xref, "AP")
-        return kind != "null" and value != "null"
-    except (AttributeError, RuntimeError):
+        if kind == "null" or value == "null":
+            return False
+        if kind == "xref":
+            ap_xref = int(value.split()[0])
+            _kind, value = doc.xref_get_key(ap_xref, "N")
+        refs = re.findall(r"(\d+)\s+0\s+R", str(value))
+        if not refs:
+            # Inline appearance stream/dictionary; assume usable.
+            return True
+        for ref in refs:
+            try:
+                if doc.xref_stream(int(ref)):
+                    return True
+            except Exception:
+                return True
+        return False
+    except (AttributeError, RuntimeError, ValueError):
         return True
 
 

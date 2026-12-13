@@ -332,3 +332,16 @@ def test_alignment_and_missing_appearance_metadata(tmp_path):
     assert field.alignment == 2
     assert field.has_appearance is False
     doc.close()
+
+
+def test_raw_radio_with_empty_appearance_is_detected(tmp_path):
+    path = tmp_path / "raw-radio.pdf"
+    make_form_fixture(str(path))
+    doc = fitz.open(str(path))
+    try:
+        gender = next(
+            f for f in ff.build_field_index(doc) if f.name == "gender"
+        )
+        assert gender.has_appearance is False
+    finally:
+        doc.close()

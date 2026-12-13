@@ -1508,6 +1508,56 @@ class _FormMultilineEdit(QTextEdit):
         self._controller.on_focus(self._field)
 
 
+def _paint_toggle_fallback(widget, field, checked: bool, radio: bool) -> None:
+    """Draw a state indicator when the PDF has no usable widget appearance."""
+    if field.has_appearance:
+        return
+    dark = bool(getattr(getattr(widget, "_controller", None), "window", None)
+                and widget._controller.window._dark_mode)
+    accent = QColor(ui_theme.semantic("accent", dark))
+    muted = QColor(ui_theme.semantic("text_muted", dark))
+    painter = QPainter(widget)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    rect = widget.rect().adjusted(3, 3, -3, -3)
+    if rect.width() <= 2 or rect.height() <= 2:
+        painter.end()
+        return
+    painter.setPen(QPen(accent if checked else muted, 1.5))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    if radio:
+        painter.drawEllipse(rect)
+        if checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            dot = max(2, min(rect.width(), rect.height()) // 3)
+            painter.drawEllipse(rect.center(), dot, dot)
+    else:
+        painter.drawRoundedRect(rect, 2, 2)
+        if checked:
+            painter.setPen(
+                QPen(
+                    accent,
+                    2.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            painter.drawLine(
+                rect.left() + 4,
+                rect.center().y(),
+                rect.center().x() - 1,
+                rect.bottom() - 4,
+            )
+            painter.drawLine(
+                rect.center().x() - 1,
+                rect.bottom() - 4,
+                rect.right() - 4,
+                rect.top() + 4,
+            )
+    painter.end()
+
+
 class _FormCheck(QCheckBox):
     """Checkbox overlay."""
 
@@ -1520,6 +1570,23 @@ class _FormCheck(QCheckBox):
     def focusInEvent(self, event):
         super().focusInEvent(event)
         self._controller.on_focus(self._field)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        _paint_toggle_fallback(self, self._field, self.isChecked(), False)
+
+
+class _FormRadio(QRadioButton):
+    """Radio overlay with a fallback indicator for appearance-less PDFs."""
+
+    def __init__(self, controller, field, parent=None):
+        super().__init__(parent)
+        self._controller = controller
+        self._field = field
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        _paint_toggle_fallback(self, self._field, self.isChecked(), True)
 
 
 class _FormCombo(QComboBox):
@@ -1741,7 +1808,7 @@ class _FormController(QObject):
         group = QButtonGroup(label)
         group.setExclusive(True)
         for caption, opt_rect in zip(field.choices, field.option_rects):
-            rb = QRadioButton(label)
+            rb = _FormRadio(self, field, label)
             rb.setText("")
             rb.setToolTip(caption)
             rb.setAccessibleName(f"{field.display_name()} — {caption}")

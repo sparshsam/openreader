@@ -150,3 +150,22 @@ def test_detached_radio_does_not_leave_a_stale_wrapper(form_window, qapp):
     qapp.processEvents()
     # Must not raise RuntimeError or query a deleted QRadioButton.
     assert controller.current_value(field) == field.value
+
+
+def test_radio_without_native_appearance_draws_fallback(form_window, qapp):
+    win, _path = form_window
+    controller = win._form_for_current()
+    field = _field(controller, "gender")
+    assert field.has_appearance is False
+    radios = [
+        w for w in controller._field_widgets[field.name] if isinstance(w, QRadioButton)
+    ]
+    target = next(r for r in radios if r.toolTip() == "M")
+    target.setChecked(True)
+    qapp.processEvents()
+    image = target.grab().toImage()
+    assert any(
+        image.pixelColor(x, y).alpha() > 0
+        for x in range(image.width())
+        for y in range(image.height())
+    )
