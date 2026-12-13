@@ -13,7 +13,7 @@ Keep changes boring, explicit, and release-safe. Full architecture and command r
 | **Active branch** | `main` |
 | **Open PR** | None; #107 merged for v1.3.0 |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **332 passed, 18 skipped**; release CI green |
+| **Tests** | **334 passed, 18 skipped**; release CI green |
 | **Installed app** | Untouched; Store package prepared for manual submission |
 | **Branch protection** | PR required; 0 required approvals; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
 
@@ -56,7 +56,7 @@ yet.
   QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
   python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
   ```
-- Current suite: **332 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
+- Current suite: **334 passed, 18 skipped**; packaging tests 7/7; Bandit clean.
 - Preserve PDF pre-validation, resource limits, dependency pins, pip-audit, Bandit, and Dependabot.
 - Do not expose raw exception internals in user-facing dialogs.
 - When pushing with `gh`/`git` in this environment, prefix with `env -u GITHUB_TOKEN` (an invalid env token shadows the working login).

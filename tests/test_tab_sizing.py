@@ -119,3 +119,67 @@ def test_closing_a_tab_reflows_and_keeps_adjacent_state(sized_window, qapp):
     assert win.document is not None and not win.document.is_closed
     for tab in win.tabs.values():
         assert tab.document is None or not tab.document.is_closed
+
+
+def _bare_window(qapp, monkeypatch):
+    from main import PdfReaderWindow
+
+    monkeypatch.setattr(
+        PdfReaderWindow, "_restore_session", lambda self, force=False: None
+    )
+    monkeypatch.setattr(PdfReaderWindow, "_do_restore_session", lambda self: None)
+    win = PdfReaderWindow()
+    win.show()
+    qapp.processEvents()
+    return win
+
+
+def test_many_tabs_shrink_and_prioritize_active(qapp, make_pdf, monkeypatch):
+    win = _bare_window(qapp, monkeypatch)
+    win.resize(900, 900)
+    qapp.processEvents()
+    paths = [
+        make_pdf(pages=1, label=f"very-long-document-name-{index}")
+        for index in range(8)
+    ]
+    for path in paths:
+        win.open_pdf(str(path))
+    win._relayout_tabs()
+    qapp.processEvents()
+
+    bar = win.tab_bar
+    full = [_full_width(bar, i) for i in range(bar.count())]
+    widths = [bar.tabRect(i).width() for i in range(bar.count())]
+    assert sum(full) > bar._available_width
+    assert all(width >= bar.MIN_TAB_WIDTH for width in widths)
+    assert sum(widths) <= bar._available_width + 4
+    active = bar.currentIndex()
+    inactive = [widths[i] for i in range(len(widths)) if i != active]
+    assert widths[active] > bar.MIN_TAB_WIDTH
+    assert widths[active] >= max(inactive)
+    assert any(widths[i] < full[i] for i in range(len(widths)) if i != active)
+    win.close()
+    qapp.processEvents()
+
+
+def test_overflow_keeps_readable_minimums(qapp, make_pdf, monkeypatch):
+    win = _bare_window(qapp, monkeypatch)
+    win.resize(900, 900)
+    qapp.processEvents()
+    paths = [
+        make_pdf(pages=1, label=f"overflow-document-{index}")
+        for index in range(12)
+    ]
+    for path in paths:
+        win.open_pdf(str(path))
+    win._relayout_tabs()
+    qapp.processEvents()
+
+    bar = win.tab_bar
+    widths = [bar.tabRect(i).width() for i in range(bar.count())]
+    assert bar.count() == 12
+    assert all(width >= bar.MIN_TAB_WIDTH for width in widths)
+    assert sum(widths) > bar.width()
+    assert bar.usesScrollButtons() is True
+    win.close()
+    qapp.processEvents()
