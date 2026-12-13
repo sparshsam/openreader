@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fitz
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QStandardPaths, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -2582,6 +2582,7 @@ class PdfReaderWindow(QMainWindow):
         self.tab_bar.setDocumentMode(True)
         self.tab_bar.setDrawBase(False)
         self.tab_bar.setUsesScrollButtons(True)
+        self.tab_bar.setAcceptDrops(True)
         self.tab_bar.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.tab_bar.tabBarDoubleClicked.connect(self._on_tab_double_click)
         self.tab_bar.currentChanged.connect(self._on_tab_switch)
@@ -2606,6 +2607,7 @@ class PdfReaderWindow(QMainWindow):
 
         # Page content — quiet empty state
         self.empty_state_widget = QWidget()
+        self.empty_state_widget.setAcceptDrops(True)
         empty_layout = QVBoxLayout(self.empty_state_widget)
         empty_layout.setAlignment(Qt.AlignCenter)
         empty_layout.setSpacing(16)
@@ -2648,6 +2650,7 @@ class PdfReaderWindow(QMainWindow):
 
         self.page_label = PdfPageLabel()
         self.page_label.setObjectName("PdfPage")
+        self.page_label.setAcceptDrops(True)
         self.page_label.setAlignment(Qt.AlignCenter)
         self.page_label.selection_drag.connect(self._on_page_selection_drag)
         self.page_label.word_selected.connect(self._on_word_selected)
@@ -2658,6 +2661,8 @@ class PdfReaderWindow(QMainWindow):
         self.scroll_area.setWidget(self.empty_state_widget)
         self.scroll_area.setAlignment(Qt.AlignCenter)
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setAcceptDrops(True)
+        self.scroll_area.viewport().setAcceptDrops(True)
         self.scroll_area.viewport().setObjectName("DocumentViewport")
         self.scroll_area.viewport().installEventFilter(self)
         self.scroll_area.verticalScrollBar().valueChanged.connect(
@@ -4750,6 +4755,7 @@ class PdfReaderWindow(QMainWindow):
 
         container = QWidget()
         container.setObjectName("ContinuousDocument")
+        container.setAcceptDrops(True)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(
             self.CONTINUOUS_PAGE_MARGIN,
@@ -4767,6 +4773,7 @@ class PdfReaderWindow(QMainWindow):
             height = max(1, int(round(page.rect.height * zoom)))
             label = PdfPageLabel()
             label.setObjectName("ContinuousPage")
+            label.setAcceptDrops(True)
             label.setAlignment(Qt.AlignCenter)
             label.page_index = page_index
             label.zoom = zoom
@@ -6703,10 +6710,19 @@ class PdfReaderWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _is_drop_target(self, obj) -> bool:
-        """Only the main window and its descendants accept external drops."""
+        """Only the main window and its descendants accept external drops.
+
+        Windows may deliver OLE drag events to a native QWindow rather than a
+        QWidget.  Resolve the widget under the cursor in that case.
+        """
         if obj is self:
             return True
-        return isinstance(obj, QWidget) and self.isAncestorOf(obj)
+        if isinstance(obj, QWidget):
+            return obj.window() is self or self.isAncestorOf(obj)
+        under_cursor = QApplication.widgetAt(QCursor.pos())
+        if under_cursor is not None:
+            return under_cursor is self or self.isAncestorOf(under_cursor)
+        return QApplication.activeWindow() is self
 
     @staticmethod
     def _pdf_paths_from_mime(mime) -> list[str]:
@@ -6720,6 +6736,18 @@ class PdfReaderWindow(QMainWindow):
         return paths
 
     def _handle_drag_event(self, obj, event) -> bool:
+        if event.type() == QEvent.DragEnter:
+            under_cursor = QApplication.widgetAt(QCursor.pos())
+            self._log_update(
+                "drag_enter: target=%s under_cursor=%s modal=%s"
+                % (
+                    type(obj).__name__,
+                    type(under_cursor).__name__ if under_cursor is not None else "None",
+                    type(QApplication.activeModalWidget()).__name__
+                    if QApplication.activeModalWidget() is not None
+                    else "None",
+                )
+            )
         if not self._is_drop_target(obj):
             return False
         if QApplication.activeModalWidget() is not None:
@@ -6738,6 +6766,9 @@ class PdfReaderWindow(QMainWindow):
         if QApplication.activeModalWidget() is not None:
             return False
         paths = self._pdf_paths_from_mime(event.mimeData())
+        self._log_update(
+            "drop: target=%s paths=%s" % (type(obj).__name__, paths)
+        )
         if paths:
             event.acceptProposedAction()
             for path in paths:
