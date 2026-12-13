@@ -24,6 +24,7 @@ OpenReader-Test-Cert.pfx
 OpenReader-Test-Cert.cer
 
 # Local files
+.superpowers/
 .env
 .env.*
 !.env.example
