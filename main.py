@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fitz
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSettings, QSize, QStandardPaths, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -114,6 +114,8 @@ except ImportError:
 # Windows default-app detection (stdlib only; no-op on non-Windows).
 from pdfreader_lib import win_default_apps
 from pdfreader_lib import dev_isolation
+from pdfreader_lib import ui_theme
+from pdfreader_lib import dialogs
 
 # Install-source detection for channel-aware updates (stdlib only).
 from pdfreader_lib import install_source
@@ -1492,6 +1494,46 @@ _FORM_READONLY_BORDER = (150, 150, 150, 130)
 _FORM_REQUIRED_EMPTY_BORDER = (245, 158, 11, 200)
 _FORM_FOCUS_BORDER = (255, 37, 95)
 
+_PDF_FONT_ALIASES = {
+    "helv": "Helvetica",
+    "helvetica": "Helvetica",
+    "arial": "Arial",
+    "tiro": "Times New Roman",
+    "times": "Times New Roman",
+    "times-roman": "Times New Roman",
+    "times new roman": "Times New Roman",
+    "cour": "Courier New",
+    "courier": "Courier New",
+    "courier new": "Courier New",
+}
+
+
+def _pdf_font_family(name: str) -> str:
+    key = (name or "").strip().lower()
+    return _PDF_FONT_ALIASES.get(key, name or "Helvetica")
+
+
+def _pdf_font_size(field) -> float:
+    if field.text_fontsize and field.text_fontsize > 0:
+        return max(6.0, min(72.0, float(field.text_fontsize)))
+    height = max(1.0, float(field.rect[3]) - float(field.rect[1]))
+    return max(8.0, min(18.0, height * 0.62))
+
+
+def _pdf_alignment(value: int):
+    return {
+        1: Qt.AlignmentFlag.AlignHCenter,
+        2: Qt.AlignmentFlag.AlignRight,
+    }.get(int(value or 0), Qt.AlignmentFlag.AlignLeft)
+
+
+def _pdf_ink(rgb) -> str:
+    try:
+        channels = [max(0, min(255, int(round(float(v) * 255)))) for v in rgb[:3]]
+    except (TypeError, ValueError):
+        return "#000000"
+    return "#{:02x}{:02x}{:02x}".format(*channels)
+
 
 class _FormController(QObject):
     """Owns one tab's AcroForm overlays, dirty tracking and autosave."""
@@ -1503,6 +1545,7 @@ class _FormController(QObject):
         self.fields: list = []
         self._by_name: dict = {}
         self._widgets: dict = {}          # QWidget -> FormField
+        self._widget_meta: dict = {}      # QWidget -> paper/ink/font metadata
         self._field_widgets: dict = {}    # field.name -> list[QWidget]
         self._radio_buttons: dict = {}    # QRadioButton -> (field, caption)
         self._radio_groups: dict = {}     # field.name -> QButtonGroup
@@ -1567,24 +1610,37 @@ class _FormController(QObject):
         page_fields = [f for f in self.fields if f.page_index == page_index]
         if not page_fields:
             return
-        style = self._overlay_style(bool(getattr(self.window, "_dark_mode", False)))
         self._seeding += 1
         try:
             for field in page_fields:
                 if not field.is_editable():
                     continue
                 if field.field_type == _ff.FieldType.RADIO:
-                    self._attach_radio(label, field, zoom, page_rect, style)
+                    self._attach_radio(label, field, zoom, page_rect)
                     continue
-                widget = self._make_widget(field)
+                widget = self._make_widget(field, zoom)
                 widget.setParent(label)
-                widget.setStyleSheet(style)
                 widget.setGeometry(
                     round((field.rect[0] - page_rect.x0) * zoom),
                     round((field.rect[1] - page_rect.y0) * zoom),
                     max(8, round((field.rect[2] - field.rect[0]) * zoom)),
                     max(8, round((field.rect[3] - field.rect[1]) * zoom)),
                 )
+                self._widget_meta[widget] = {
+                    "field": field,
+                    "paper": self._sample_paper(label, field, page_rect),
+                    "ink": _pdf_ink(field.text_color),
+                    "family": _pdf_font_family(field.text_font),
+                    "size": _pdf_font_size(field) * zoom,
+                    "alignment": field.alignment,
+                }
+                self._apply_widget_state(widget, field, False)
+                widget.installEventFilter(self)
+                if isinstance(widget, QComboBox) and widget.isEditable():
+                    line_edit = widget.lineEdit()
+                    if line_edit is not None:
+                        line_edit.installEventFilter(self)
+                        self._widget_meta[line_edit] = self._widget_meta[widget]
                 widget.show()
                 self._register_widget(widget, field)
                 self._seed_widget(widget, field)
@@ -1598,7 +1654,7 @@ class _FormController(QObject):
             self._seeding -= 1
         self._set_tab_order(page_fields)
 
-    def _make_widget(self, field):
+    def _make_widget(self, field, zoom: float = 1.0):
         ftype = field.field_type
         if ftype == _ff.FieldType.MULTILINE:
             widget = _FormMultilineEdit(self, field)
@@ -1609,6 +1665,18 @@ class _FormController(QObject):
             widget = _FormCombo(self, field)
         else:
             widget = _FormLineEdit(self, field)
+        family = _pdf_font_family(field.text_font)
+        size = _pdf_font_size(field) * zoom
+        widget.setFont(QFont(family, max(1, int(round(size)))))
+        align = _pdf_alignment(field.alignment)
+        if isinstance(widget, QTextEdit):
+            option = widget.document().defaultTextOption()
+            option.setAlignment(align)
+            widget.document().setDefaultTextOption(option)
+        elif isinstance(widget, QLineEdit):
+            widget.setAlignment(align)
+        elif isinstance(widget, QComboBox) and widget.isEditable():
+            widget.lineEdit().setAlignment(align)
         widget.setAccessibleName(field.display_name())
         widget.setToolTip(self._tooltip_for(field))
         widget.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1617,7 +1685,7 @@ class _FormController(QObject):
         )
         return widget
 
-    def _attach_radio(self, label, field, zoom, page_rect, style):
+    def _attach_radio(self, label, field, zoom, page_rect):
         group = QButtonGroup(label)
         group.setExclusive(True)
         for caption, opt_rect in zip(field.choices, field.option_rects):
@@ -1631,18 +1699,113 @@ class _FormController(QObject):
                 max(8, round((opt_rect[2] - opt_rect[0]) * zoom)),
                 max(8, round((opt_rect[3] - opt_rect[1]) * zoom)),
             )
-            rb.setStyleSheet(style)
             rb.setEnabled(not self.readonly)
             if field.value == caption:
                 rb.setChecked(True)
             group.addButton(rb)
             rb.clicked.connect(lambda _c, f=field, cap=caption: self.on_radio(f, cap))
+            self._widget_meta[rb] = {
+                "field": field,
+                "paper": self._sample_paper(label, field, page_rect),
+                "ink": _pdf_ink(field.text_color),
+                "family": _pdf_font_family(field.text_font),
+                "size": _pdf_font_size(field) * zoom,
+                "alignment": field.alignment,
+            }
+            self._apply_widget_state(rb, field, False)
+            rb.installEventFilter(self)
             self._widgets[rb] = field
             self._field_widgets.setdefault(field.name, []).append(rb)
             self._radio_buttons[rb] = (field, caption)
             rb.show()
         self._button_group = group
         self._radio_groups[field.name] = group
+
+    def _sample_paper(self, label, field, page_rect) -> str:
+        """Sample the rendered page around a field; never assume white."""
+        pixmap = label.pixmap()
+        if pixmap is None or pixmap.isNull() or float(page_rect.width) <= 0:
+            return "#ffffff"
+        image = pixmap.toImage()
+        if image.isNull():
+            return "#ffffff"
+        scale = image.width() / max(1.0, float(page_rect.width))
+        x0 = int((field.rect[0] - page_rect.x0) * scale)
+        x1 = int((field.rect[2] - page_rect.x0) * scale)
+        y0 = int((field.rect[1] - page_rect.y0) * scale)
+        y1 = int((field.rect[3] - page_rect.y0) * scale)
+        inset = max(1, min(3, (x1 - x0) // 4, (y1 - y0) // 4))
+        points = [
+            (x0 + inset, y0 + inset),
+            (max(x0, x1 - inset), y0 + inset),
+            (x0 + inset, max(y0, y1 - inset)),
+            (max(x0, x1 - inset), max(y0, y1 - inset)),
+            ((x0 + x1) // 2, y0 + inset),
+        ]
+        colors = []
+        for x, y in points:
+            if 0 <= x < image.width() and 0 <= y < image.height():
+                colors.append(image.pixelColor(x, y))
+        if not colors:
+            return "#ffffff"
+        middle = len(colors) // 2
+        red = sorted(c.red() for c in colors)[middle]
+        green = sorted(c.green() for c in colors)[middle]
+        blue = sorted(c.blue() for c in colors)[middle]
+        return QColor(red, green, blue).name()
+
+    def _apply_widget_state(self, widget, field, active: bool) -> None:
+        meta = self._widget_meta.get(widget)
+        if meta is None:
+            return
+        dark = bool(getattr(self.window, "_dark_mode", False))
+        if field.field_type in (_ff.FieldType.CHECKBOX, _ff.FieldType.RADIO):
+            widget.setStyleSheet(ui_theme.checkbox_hit_qss(dark, active=active))
+            return
+        widget.setStyleSheet(
+            ui_theme.form_overlay_qss(
+                dark=dark,
+                paper=meta["paper"],
+                ink=meta["ink"],
+                font_family=meta["family"],
+                font_size=meta["size"],
+                align=str(meta["alignment"]),
+                multiline=field.field_type == _ff.FieldType.MULTILINE,
+                combo=field.field_type in (_ff.FieldType.COMBO, _ff.FieldType.LISTBOX),
+                active=active,
+                show_inactive_value=not field.has_appearance,
+            )
+        )
+
+    def _commit_native_value(self, field) -> None:
+        """Write the editor's value into the PDF appearance without saving."""
+        if self._seeding or self.window.document is None:
+            return
+        try:
+            value = self.current_value(field)
+            if field.field_type == _ff.FieldType.CHECKBOX:
+                value = bool(value)
+            else:
+                value = str(value or "")
+            if getattr(field, "value", None) == value:
+                return
+            if _ff.set_field_value(self.window.document, field, value):
+                field.value = value
+                self.window._refresh_page_pixmap(field.page_index)
+        except Exception as exc:
+            self.window.statusBar().showMessage(
+                f"Could not update field: {exc}", 5000
+            )
+
+    def eventFilter(self, obj, event):
+        meta = self._widget_meta.get(obj)
+        if meta is not None:
+            if event.type() == QEvent.FocusIn:
+                self._apply_widget_state(obj, meta["field"], True)
+            elif event.type() == QEvent.FocusOut:
+                self._commit_native_value(meta["field"])
+                self._apply_widget_state(obj, meta["field"], False)
+        return super().eventFilter(obj, event)
 
     def _attach_date_button(self, label, field, zoom, page_rect):
         """Small calendar button to the right of a detected date field."""
@@ -1701,6 +1864,10 @@ class _FormController(QObject):
     def _clear_overlays(self, label):
         for widget in list(self._widgets.keys()):
             if widget.parent() is label:
+                self._widget_meta.pop(widget, None)
+                line_edit = getattr(widget, "lineEdit", lambda: None)()
+                if line_edit is not None:
+                    self._widget_meta.pop(line_edit, None)
                 widget.setParent(None)
                 widget.deleteLater()
                 self._widgets.pop(widget, None)
@@ -1722,20 +1889,6 @@ class _FormController(QObject):
             widgets.extend(self._field_widgets.get(field.name, []))
         for a, b in zip(widgets, widgets[1:]):
             QWidget.setTabOrder(a, b)
-
-    @staticmethod
-    def _overlay_style(dark: bool) -> str:
-        if dark:
-            return (
-                "QLineEdit, QTextEdit, QComboBox { background: rgba(30,34,48,150); color: #e8e8f0;"
-                " border: 1px solid rgba(120,150,255,150); border-radius: 2px; }"
-                "QLineEdit:focus, QTextEdit:focus, QComboBox:focus { border: 1px solid #ff255f; }"
-            )
-        return (
-            "QLineEdit, QTextEdit, QComboBox { background: rgba(255,255,255,175); color: #1a1a1a;"
-            " border: 1px solid rgba(37,99,235,140); border-radius: 2px; }"
-            "QLineEdit:focus, QTextEdit:focus, QComboBox:focus { border: 1px solid #ff255f; }"
-        )
 
     # ------------------------------------------------------------------
     # Value handling
@@ -1815,11 +1968,13 @@ class _FormController(QObject):
         if self._seeding:
             return
         self._mark_dirty(field)
+        self._commit_native_value(field)
 
     def on_radio(self, field, _caption):
         if self._seeding:
             return
         self._mark_dirty(field)
+        self._commit_native_value(field)
 
     def on_focus(self, field):
         self._current_index = self._index_of(field)
@@ -4320,6 +4475,50 @@ class PdfReaderWindow(QMainWindow):
             self._render_single_page()
         _perf_end(_t, f"_do_render page={self.current_page} zoom={self.current_render_zoom:.2f}")
 
+    def _should_show_annots(self, page_index: int) -> bool:
+        """Keep native widget appearances visible for form pages.
+
+        PyMuPDF cannot skip only widget annotations, so a page with form
+        fields renders annotations even when the reader's annotation toggle is
+        off.  Pages without fields keep the toggle behaviour.
+        """
+        form = self._form_for_current()
+        if form is not None and any(f.page_index == page_index for f in form.fields):
+            return True
+        return bool(
+            hasattr(self, "show_annots_action")
+            and self.show_annots_action.isChecked()
+        )
+
+    def _page_pixmap(self, page_index: int, zoom: float, dpr: float):
+        """Build one rendered page with highlights, selection and form outlines."""
+        page = self.document.load_page(page_index)
+        render_zoom = zoom * dpr
+        self._validate_render_size(page, render_zoom)
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(render_zoom, render_zoom),
+            alpha=False,
+            annots=self._should_show_annots(page_index),
+        )
+        image = QImage(
+            pixmap.samples,
+            pixmap.width,
+            pixmap.height,
+            pixmap.stride,
+            QImage.Format_RGB888,
+        )
+        if page_index == self.current_page:
+            highlight_rects = self._active_highlight_rects()
+            if highlight_rects:
+                self._paint_highlights(image, page, highlight_rects, render_zoom)
+        selection = getattr(self, "_selection_pages", {}).get(page_index, [])
+        if selection:
+            self._paint_selection(image, page, selection, render_zoom)
+        self._paint_form_highlights(image, page, page_index, render_zoom)
+        qp = QPixmap.fromImage(image)
+        qp.setDevicePixelRatio(dpr)
+        return qp
+
     def _render_single_page(self):
         """Render a single page in the scroll area at display resolution."""
         if self._continuous_container is not None:
@@ -4328,29 +4527,10 @@ class PdfReaderWindow(QMainWindow):
             page = self.document.load_page(self.current_page)
             zoom = self._effective_zoom(page)
             self.current_render_zoom = zoom
-            self._validate_render_size(page, zoom)
 
             # HiDPI-aware rendering: render at device pixel ratio for crisp output
             dpr = self.devicePixelRatioF() if hasattr(self, 'devicePixelRatioF') else 1.0
-            render_zoom = zoom * dpr
-            matrix = fitz.Matrix(render_zoom, render_zoom)
-            highlight_rects = self._active_highlight_rects()
-
-            show_annots = hasattr(self, "show_annots_action") and self.show_annots_action.isChecked()
-
-            pixmap = page.get_pixmap(matrix=matrix, alpha=False, annots=show_annots)
-            image = QImage(
-                pixmap.samples,
-                pixmap.width,
-                pixmap.height,
-                pixmap.stride,
-                QImage.Format_RGB888,
-            )
-            if highlight_rects:
-                self._paint_highlights(image, page, highlight_rects, render_zoom)
-            if self.selected_rects:
-                self._paint_selection(image, page, self.selected_rects, render_zoom)
-            self._paint_form_highlights(image, page, self.current_page, render_zoom)
+            qp = self._page_pixmap(self.current_page, zoom, dpr)
         except Exception as exc:
             self._show_error("Render Error", "Unable to render this page.", exc)
             return
@@ -4361,8 +4541,6 @@ class PdfReaderWindow(QMainWindow):
             self.scroll_area.setWidget(self.page_label)
             self.scroll_area.setWidgetResizable(False)
 
-        qp = QPixmap.fromImage(image)
-        qp.setDevicePixelRatio(dpr)
         self.page_label.setPixmap(qp)
         # Drop overlay widgets left over from continuous mode, then attach
         # this page's native form controls.
@@ -4571,34 +4749,9 @@ class PdfReaderWindow(QMainWindow):
         if page_index < 0 or page_index >= len(self._continuous_pages):
             return
         try:
-            page = self.document.load_page(page_index)
             dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
             layout_zoom = self._continuous_layout_zoom or self.current_render_zoom
-            render_zoom = layout_zoom * dpr
-            self._validate_render_size(page, render_zoom)
-            show_annots = (
-                hasattr(self, "show_annots_action")
-                and self.show_annots_action.isChecked()
-            )
-            pixmap = page.get_pixmap(
-                matrix=fitz.Matrix(render_zoom, render_zoom),
-                alpha=False,
-                annots=show_annots,
-            )
-            image = QImage(
-                pixmap.samples,
-                pixmap.width,
-                pixmap.height,
-                pixmap.stride,
-                QImage.Format_RGB888,
-            )
-            self._paint_form_highlights(image, page, page_index, render_zoom)
-            if page_index == self.current_page:
-                highlight_rects = self._active_highlight_rects()
-                if highlight_rects:
-                    self._paint_highlights(image, page, highlight_rects, render_zoom)
-            qp = QPixmap.fromImage(image)
-            qp.setDevicePixelRatio(dpr)
+            qp = self._page_pixmap(page_index, layout_zoom, dpr)
             self._continuous_pages[page_index].setPixmap(qp)
             self._continuous_rendered.add(page_index)
             self._attach_form_overlays(
@@ -4613,6 +4766,34 @@ class PdfReaderWindow(QMainWindow):
             # Leave the placeholder in place — one unrenderable page must not
             # take the rest of the document down with it.
             return  # nosec — unrenderable pages are skipped, not fatal
+
+    def _refresh_page_pixmap(self, page_index: int) -> None:
+        """Re-render one visible page without rebuilding its overlays.
+
+        Used after a native field value changes (checkbox/radio/focus-out) so
+        the PDF appearance updates without destroying focus or undo state.
+        """
+        if self.document is None or getattr(self.document, "is_closed", False):
+            return
+        try:
+            dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+            if self._continuous_mode:
+                if page_index < 0 or page_index >= len(self._continuous_pages):
+                    return
+                if page_index not in self._continuous_rendered:
+                    return
+                zoom = self._continuous_layout_zoom or self.current_render_zoom
+                self._continuous_pages[page_index].setPixmap(
+                    self._page_pixmap(page_index, zoom, dpr)
+                )
+            else:
+                if page_index != self.current_page:
+                    return
+                self.page_label.setPixmap(
+                    self._page_pixmap(page_index, self.current_render_zoom, dpr)
+                )
+        except Exception:
+            return
 
     # -- scroll position ---------------------------------------------------
 
@@ -5213,6 +5394,21 @@ class PdfReaderWindow(QMainWindow):
             painter.end()
 
     def _paint_field_highlight(self, painter, field, page, zoom):
+        """Outline-only affordance; the document's fill is never covered."""
+        form = self._form_for_current()
+        status = form.field_status(field) if form is not None else ""
+        required_empty = bool(
+            field.required and field.is_editable() and status in ("required", "invalid")
+        )
+        color, style, width = ui_theme.field_outline(
+            bool(getattr(self, "_dark_mode", False)),
+            required_empty=required_empty,
+            readonly=not field.is_editable(),
+            hover=False,
+        )
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(color, width, style))
+
         if field.field_type == _ff.FieldType.RADIO:
             for opt in field.option_rects:
                 x = int((opt[0] - page.rect.x0) * zoom)
@@ -5220,31 +5416,16 @@ class PdfReaderWindow(QMainWindow):
                 w = int((opt[2] - opt[0]) * zoom)
                 h = int((opt[3] - opt[1]) * zoom)
                 if w > 0 and h > 0:
-                    painter.setPen(QColor(*_FORM_FILLABLE_BORDER))
-                    painter.setBrush(QColor(*_FORM_FILLABLE_FILL))
                     painter.drawRect(x, y, w, h)
             return
+
         rx = field.rect
         x = int((rx[0] - page.rect.x0) * zoom)
         y = int((rx[1] - page.rect.y0) * zoom)
         w = int((rx[2] - rx[0]) * zoom)
         h = int((rx[3] - rx[1]) * zoom)
-        if w <= 0 or h <= 0:
-            return
-        if field.is_editable():
-            painter.setPen(QColor(*_FORM_FILLABLE_BORDER))
-            painter.setBrush(QColor(*_FORM_FILLABLE_FILL))
-        else:
-            painter.setPen(QPen(QColor(*_FORM_READONLY_BORDER), 1, Qt.DashLine))
-            painter.setBrush(Qt.NoBrush)
-        painter.drawRect(x, y, w, h)
-        # Required-but-empty (or invalid) fields get an amber outline.
-        if field.required and field.is_editable():
-            status = self._form_for_current().field_status(field)
-            if status in ("required", "invalid"):
-                painter.setPen(QColor(*_FORM_REQUIRED_EMPTY_BORDER))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRect(x - 1, y - 1, w + 2, h + 2)
+        if w > 0 and h > 0:
+            painter.drawRect(x, y, w, h)
 
     def _attach_form_overlays(self, label, page_index, zoom):
         form = self._form_for_current()

@@ -145,6 +145,7 @@ def form_overlay_qss(
     multiline: bool,
     combo: bool,
     active: bool,
+    show_inactive_value: bool = False,
 ) -> str:
     """Style one form overlay.
 
@@ -154,7 +155,10 @@ def form_overlay_qss(
     t = tokens(dark)
     selector = "QComboBox" if combo else ("QTextEdit" if multiline else "QLineEdit")
     background = paper if active else "transparent"
-    color = ink if active else "transparent"
+    if active or show_inactive_value:
+        color = ink
+    else:
+        color = "transparent"
     border = f"1px solid {t.focus}" if active else "1px solid transparent"
     qss = (
         f"{selector} {{ background: {background}; color: {color}; "
