@@ -8,14 +8,36 @@ Keep changes boring, explicit, and release-safe. Full architecture and command r
 
 | Item | Value |
 |---|---|
-| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
-| **Current development version** | **v1.3.0** — released |
-| **Active branch** | `main` |
-| **Open PR** | None; #107 merged for v1.3.0 |
+| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — merge commit **`a9964fc`**, annotated tag **`v1.3.0`**, release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
+| **Current development version** | **v1.3.0** — released 2026-12-13; no active feature branch |
+| **Active branch** | `main` (v1.3.0 release merge `a9964fc`; this session-handoff docs commit follows) |
+| **Open PR** | None; #107 merged into `main` as `a9964fc` |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
 | **Tests** | **334 passed, 18 skipped**; release CI green |
-| **Installed app** | Untouched; Store package prepared for manual submission |
+| **Installed app** | Untouched; production MSIX prepared for manual Store submission |
 | **Branch protection** | PR required; 0 required approvals; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
+
+## Session Checkpoint — 2026-12-13
+
+- Merge commit `a9964fc192d94d9426501e4782d823fb2a31925d`; annotated tag `v1.3.0`; release is public/latest.
+- Verification: 334 passed / 18 skipped; audit 56/56; PDFium + pypdf 31/31; production MSIX `SparshSam.OpenReader`, publisher `CN=E6186421-BF8A-47E0-A89C-0F513DFF91C0`, version `1.3.0.0`; Setup.exe FileVersion/ProductVersion `1.3.0`.
+- Release workflows: build-only `49155707704` and manual publish `49156365426` succeeded.
+- Store package is ready for Sparsh's manual Partner Center upload; **not submitted**. Never submit without explicit approval.
+- Next session starts with the **Milestone 4 tech assessment**, not implementation. Do not commit to a web framework or PDF engine until approved.
+
+### Where to start next session
+
+```bash
+git fetch origin
+git status -sb          # expect: main clean
+git log --oneline -4    # docs handoff, a9964fc v1.3.0 merge, 7fc5307 installer, 637bd54 tabs
+git tag -n1 v1.3.0
+gh release view v1.3.0
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
+```
+
+Then read [docs/superpowers/specs/2026-12-13-openreader-web-milestone.md](docs/superpowers/specs/2026-12-13-openreader-web-milestone.md)
+and produce the technology assessment before writing web code.
 
 ## Next Milestone — Milestone 4: OpenReader Web
 

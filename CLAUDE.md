@@ -10,15 +10,36 @@ Privacy-first, **local-only** desktop PDF utility for Windows (macOS experimenta
 
 | Item | Value |
 |---|---|
-| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
-| **Current development version** | **v1.3.0** — released; no active feature branch |
-| **Active branch** | `main` |
-| **Open PR** | None; PR #107 was merged for v1.3.0 |
+| **Latest published release** | **v1.3.0 — Fill, Edit & Sign** — merge commit **`a9964fc`**, annotated tag **`v1.3.0`**, release `https://github.com/sparshsam/openreader/releases/tag/v1.3.0` |
+| **Current development version** | **v1.3.0** — released 2026-12-13; no active feature branch |
+| **Active branch** | `main` (v1.3.0 release merge `a9964fc`; this session-handoff docs commit follows) |
+| **Open PR** | None; PR #107 was merged into `main` as `a9964fc` |
 | **Backup branch** | `wip/v1.3.0-form-intelligence` at **`60038ca`** — unchanged; do not modify |
-| **Tests** | **334 passed, 18 skipped** (local Python 3.14 and CI Python 3.11) |
-| **CI** | Release PR checks: Validate, Security, python-security, Windows build (MSIX), macOS Apple Silicon + Intel, CodeQL/Analyze, Cloudflare Pages |
+| **Tests** | **334 passed, 18 skipped** (local Python 3.14 and CI Python 3.11); release CI green |
+| **CI** | PR #107 and `main` green: Validate, Security, python-security, Windows build (MSIX), macOS Apple Silicon + Intel, CodeQL/Analyze, Cloudflare Pages |
 | **Branch protection** | PR required; **0 required approvals**; required checks `Validate`, `Security`, `build`; admins enforced; force pushes/deletions blocked |
-| **Installed app** | Untouched; Store package prepared for manual submission |
+| **Installed app** | Untouched; production MSIX prepared for manual Store submission |
+
+### Session Checkpoint — 2026-12-13
+
+- **Merge commit:** `a9964fc192d94d9426501e4782d823fb2a31925d`
+- **Release tag:** `v1.3.0` (annotated, immutable — never retag)
+- **Published release:** https://github.com/sparshsam/openreader/releases/tag/v1.3.0
+- **Verification:** 334 passed / 18 skipped; save-reopen-flatten audit 56/56; PDFium + pypdf compatibility 31/31; production MSIX identity `SparshSam.OpenReader`, Publisher `CN=E6186421-BF8A-47E0-A89C-0F513DFF91C0`, version `1.3.0.0`; legacy Setup.exe FileVersion/ProductVersion `1.3.0`.
+- **Release workflow:** build-only run `49155707704` and manual publish run `49156365426` both succeeded; GitHub release is public and latest.
+- **Store:** production MSIX ready for manual Partner Center upload; **not submitted**. Do not submit without Sparsh's explicit approval.
+- **Next session:** begin **Milestone 4 — OpenReader Web** with a written technology assessment. Do not implement web code until that assessment is approved. See the milestone doc below.
+
+Start next session with:
+
+```bash
+git fetch origin
+git status -sb          # expect: main clean
+git log --oneline -4    # docs handoff, a9964fc v1.3.0 merge, 7fc5307 installer, 637bd54 tabs
+git tag -n1 v1.3.0
+gh release view v1.3.0
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ -q
+```
 
 ### Next Milestone — Milestone 4: OpenReader Web
 
@@ -125,7 +146,7 @@ python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
 - Packaging: `tests/test_packaging.py` — 7/7 (version alignment, frozen identity, `.pdf` association, MinVersion).
 - CI required checks: **`Validate`** (compile + pytest), **`Security`** (pip-audit + Bandit), **`build`** (Windows PyInstaller + MSIX). Also run: macOS builds, python-security, CodeQL/Analyze, Cloudflare Pages.
 
-## Known Limitations & Outstanding Verification
+## Known Limitations & Release Verification
 
 **Limitations (v1.3.0):**
 - Text rotation: 90° increments only (FreeText `/Rotate`).
@@ -136,13 +157,20 @@ python -m py_compile main.py tools/create_icon.py scripts/inject_version.py
 - Encrypted documents and `/Rotate` pages are read-only for editing.
 - Form-field value changes use native widget undo; the global undo stack covers editable objects.
 
-**Still to verify before release approval:**
-1. **Isolated Windows runtime manual test** (the next session's first task).
-2. Cross-viewer round-trip (Acrobat/Edge/Chrome): text selectability, images/signatures, flattened output, links/bookmarks/metadata.
-3. Signature draw/import dialogs and real pen/touch input on Windows.
-4. Signed-document warning UX and encrypted/read-only behavior on real files.
-5. MSIX install/update compatibility with the existing installed copy (without modifying it).
-6. CI currently builds the **test** MSIX: package version `1.3.0.0`, app version `1.3.0-test`. The production package must be built from the `v1.3.0` tag (app version `1.3.0`).
+**Release verification (v1.3.0 — completed):**
+1. Isolated Windows runtime manual testing completed and approved by Sparsh (forms, editing, signatures, images, text selection, drag/drop, open); final adaptive-tab runtime re-verified after the last tab changes.
+2. Cross-viewer round-trip exercised with PDFium (Chrome/Edge engine) and pypdf: text extraction/selection after flatten, images/signatures, links, bookmarks and metadata. Acrobat is not installed.
+3. Signature draw/type/import and real Windows runtime were exercised during the approved isolated build; final release adds no signature changes.
+4. Signed-document warnings and encrypted/rotated read-only behavior are covered by tests and runtime fixtures.
+5. Production MSIX was built from the `v1.3.0` tag, not a test build; identity/version and package contents were verified.
+6. The production package is prepared for manual Store submission; installing/updating the existing installed copy remains Sparsh's manual step and was not performed.
+
+**Remaining limitations / unverified items:**
+- Acrobat-specific behavior remains untested (not installed).
+- Rotated-page text selection is not explicitly runtime-tested (rotated pages are read-only for editing).
+- Browser viewers may not expose FreeText annotation text for selection until flattening; flattened output is fully extractable.
+- The Microsoft Store listing still shows v1.2.8 until Sparsh uploads the v1.3.0 MSIX.
+- Flattening is a presentation feature, not a security boundary; certificate-based signing and arbitrary embedded-text editing remain out of scope.
 
 ## Branching, CI, Versioning, Release & Store
 
